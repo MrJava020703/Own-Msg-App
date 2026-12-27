@@ -1,4 +1,5 @@
 import type { Request } from 'express';
+import crypto from 'node:crypto';
 import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import { hashSecret, randomToken, sha256, verifySecret } from '../utils/crypto.js';
@@ -72,30 +73,24 @@ export function serializeMe(user: any) {
 }
 
 async function createSessionTokens(userId: string, req: Request, rememberMe = true) {
+  const sessionId = crypto.randomUUID();
   const jti = randomToken(16);
   const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
-  const tempHash = sha256(jti);
+  const refreshToken = signRefreshToken(userId, sessionId, jti);
+  const accessToken = signAccessToken(userId, sessionId);
 
   const session = await prisma.userSession.create({
     data: {
+      id: sessionId,
       userId,
-      refreshTokenHash: tempHash,
+      refreshTokenHash: sha256(refreshToken),
       userAgent: req.get('user-agent')?.slice(0, 300),
-      ipAddress: req.ip ?? req.socket?.remoteAddress,
+      ipAddress: (req.ip ?? req.socket?.remoteAddress)?.slice(0, 64),
       deviceName: parseDeviceName(req.get('user-agent')),
       expiresAt,
     },
   });
 
-  const refreshToken = signRefreshToken(userId, session.id, jti);
-  const refreshHash = sha256(refreshToken);
-
-  await prisma.userSession.update({
-    where: { id: session.id },
-    data: { refreshTokenHash: refreshHash },
-  });
-
-  const accessToken = signAccessToken(userId, session.id);
   return { session, accessToken, refreshToken, rememberMe };
 }
 
@@ -165,40 +160,36 @@ export const authService = {
     const passwordHash = await hashSecret(input.password);
     const rawVerifyToken = randomToken(32);
 
-    const user = await prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          displayName: input.fullName.trim(),
-          username,
-          email,
-          avatar: input.avatar || null,
-          termsAccepted: true,
-          credential: {
-            create: { passwordHash, passwordUpdatedAt: new Date() },
+    // Single nested Prisma write (no interactive transaction timeout on serverless Postgres)
+    const user = await prisma.user.create({
+      data: {
+        displayName: input.fullName.trim(),
+        username,
+        email,
+        avatar: input.avatar || null,
+        termsAccepted: true,
+        credential: {
+          create: { passwordHash, passwordUpdatedAt: new Date() },
+        },
+        profile: { create: {} },
+        settings: { create: {} },
+        presence: { create: { isOnline: true, status: 'ONLINE' } },
+        verificationTokens: {
+          create: {
+            email,
+            tokenHash: sha256(rawVerifyToken),
+            type: 'EMAIL_VERIFY',
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           },
-          profile: { create: {} },
-          settings: { create: {} },
-          presence: { create: { isOnline: true, status: 'ONLINE' } },
         },
-        select: fullUserSelect,
-      });
-
-      await tx.verificationToken.create({
-        data: {
-          userId: created.id,
-          email,
-          tokenHash: sha256(rawVerifyToken),
-          type: 'EMAIL_VERIFY',
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-        },
-      });
-
-      return created;
+      },
+      select: fullUserSelect,
     });
 
-    await sendVerificationEmail(email, user.displayName, rawVerifyToken);
+    // Fire-and-forget email & audit so registration responds quickly
+    void sendVerificationEmail(email, user.displayName, rawVerifyToken).catch(() => null);
     const tokens = await createSessionTokens(user.id, req, true);
-    await logAudit('auth.register', { userId: user.id, req });
+    void logAudit('auth.register', { userId: user.id, req });
 
     return {
       user: serializeMe(user),

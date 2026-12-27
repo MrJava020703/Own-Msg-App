@@ -70,6 +70,27 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
       });
       return;
     }
+    if (code === 'P2028') {
+      res.status(503).json({
+        success: false,
+        error: { code: 'DB_TIMEOUT', message: 'Database is waking up. Please try again in a moment.' },
+      });
+      return;
+    }
+    if (code === 'P1001' || code === 'P1002') {
+      res.status(503).json({
+        success: false,
+        error: { code: 'DB_UNAVAILABLE', message: 'Unable to reach the database. Please try again shortly.' },
+      });
+      return;
+    }
+    if (code === 'P2021') {
+      res.status(500).json({
+        success: false,
+        error: { code: 'DB_SCHEMA_MISSING', message: 'Database schema is out of sync. Run prisma db push.' },
+      });
+      return;
+    }
   }
 
   console.error('[API ERROR]', err);
