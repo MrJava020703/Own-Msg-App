@@ -1,32 +1,94 @@
-# Realtime Chat
+# Relay — Full-Stack Real-Time Messaging Platform
 
-TypeScript chat application with Express, Socket.IO, React/Vite, Prisma and Neon PostgreSQL. Socket.IO is used only for real-time events; PostgreSQL remains the source of truth.
+Relay is a modern, secure, full-stack messaging web application built with **React 19, Vite, TypeScript, Tailwind CSS v4, Framer Motion, Zustand, Node.js, Express 5, Socket.IO, WebRTC, Prisma ORM, and PostgreSQL (Neon)**.
 
-## Run locally
+## Key Features
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` to a Neon PostgreSQL connection string.
-2. Install dependencies: `npm install`.
-3. Generate and migrate the database: `npm run prisma:generate -w backend` then `npm run prisma:migrate -w backend`.
-4. Run both applications: `npm run dev`.
-5. Open `http://localhost:5173` in two browser windows and choose different names.
+- **Authentication & Account Security**
+  - Email/username + password registration and login (`bcryptjs` 12 rounds)
+  - Live username and email availability checks
+  - HTTP-only cookie JWT access tokens + rotating refresh tokens with reuse detection
+  - Google OAuth 2.0 (authorization code redirect flow + ID token endpoint + safe account linking)
+  - Email verification, forgot password, reset password, change password
+  - Active session tracking & revocation, account deactivation
+- **Real-Time Private & Group Messaging**
+  - Instant delivery via Socket.IO with cursor pagination
+  - Sent / Delivered / Read receipts (respecting Read Receipt privacy)
+  - Typing & recording audio indicators (respecting Typing Indicator privacy)
+  - Reply, forward, edit, pin, copy, search within conversation
+  - Delete for me & delete for everyone
+  - Arbitrary Unicode emoji reactions
+  - Group chats with Owner/Admin/Member roles, only-admins-message toggle, member management
+  - Group invitation links (`/invite/:token`) with expiry, max uses, revocation, and admin approval
+- **Multimedia & Voice Notes**
+  - Images, videos, PDFs, Word, Excel, ZIP, audio uploads with real progress bar & drag-and-drop
+  - Built-in vector sticker library, favorites, and custom sticker support
+  - Backend-proxied GIF search & trending (GIPHY or Tenor API)
+  - MediaRecorder voice notes with pause/resume/cancel, waveform rendering, playback speed (1x/1.5x/2x), and download
+- **Voice & Video Calling**
+  - Peer-to-peer WebRTC 1:1 calling with Socket.IO signaling
+  - Group call rooms (with LiveKit SFU env configuration hooks for massive scale)
+  - Dynamic STUN/TURN ICE server configuration from `/api/calls/config`
+  - Mute, camera toggle, switch camera, fullscreen, Picture-in-Picture, call timer, audio unblock, and call history
+- **Stories / Status Updates (24h)**
+  - Text, image, and video stories with color themes
+  - Server-enforced privacy (Everyone, Contacts, Selected, Hide from Selected)
+  - Progress bar viewer, view counts, quick reactions, and delete
+- **Integrated Music Dock**
+  - Persistent mini-player & playlist drawer (play/pause, next/prev, seek, volume, shuffle, repeat)
+  - Upload user-owned audio files (MP3/WAV/OGG/M4A) or add direct audio links
+  - Share tracks directly into active conversations
+- **Privacy, Chat Lock, Blocking & Reporting**
+  - Show Online Status, Show Last Seen (Everyone/Contacts/Nobody), Read Receipts, Typing Indicators
+  - Privacy enforcement happens server-side on REST endpoints and Socket.IO broadcasts
+  - PIN-locked conversations (bcrypt-hashed PIN, hidden from normal list, server-enforced `423 CHAT_LOCKED`, password recovery)
+  - Block/unblock users and report users, messages, or groups
+- **Notifications, Appearance & Settings**
+  - In-app notifications + Web Push service worker (`/sw.js`)
+  - Dark, Light, and System themes, 5 chat wallpapers, font sizes, enter-to-send
 
-The API runs on port 5000. To run independently, use `npm run dev -w backend` and `npm run dev -w frontend`.
+## Local Setup
 
-## Features
+1. **Copy environment config:**
+   ```bash
+   cp .env.example .env
+   ```
+   Set `DATABASE_URL` to your PostgreSQL / Neon connection string and generate strong `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values (32+ chars each).
 
-- Temporary display-name identities, multi-tab presence sessions, searchable live users and private conversations.
-- Persisted private messages with cursor pagination, read receipts, typing events, delivery acknowledgements, reactions, editing and soft deletion.
-- Emoji/sticker messages and backend-proxied GIPHY search endpoints (`/api/gifs/search?q=` and `/api/gifs/trending`). Set `GIPHY_API_KEY` to enable GIF results.
-- Actual WebRTC offer/answer/ICE signaling over Socket.IO with microphone/camera media streams, mute, camera toggle, and track cleanup.
+2. **Install dependencies:**
+   ```bash
+   npm install
+   ```
 
-## WebRTC / TURN
+3. **Generate Prisma client, push schema & seed built-in stickers:**
+   ```bash
+   npm run prisma:generate -w backend
+   npx prisma db push --schema=backend/prisma/schema.prisma
+   npm run prisma:seed -w backend
+   ```
 
-Local browsers often work with the included Google STUN server. For real deployments behind restrictive NATs, configure a TURN service and set `TURN_SERVER_URL`, `TURN_USERNAME`, and `TURN_PASSWORD`; add those values to the `RTCPeerConnection` ICE server list in `frontend/src/components/call/CallOverlay.tsx`. HTTPS is required for camera/microphone access outside localhost.
+4. **Start both backend (`:5000`) and frontend (`:5173`):**
+   ```bash
+   npm run dev
+   ```
 
-## Docker
+5. **Run build & tests:**
+   ```bash
+   npm run build
+   npm test
+   ```
 
-Copy `.env.example` to `.env`, provide a reachable Neon URL, then run `docker compose up`. This development compose file mounts the source and installs packages inside its Node container. Neon is external; no MongoDB service or dependency is used.
+## External Integrations (Optional)
 
-## Notes
+All optional integrations degrade cleanly with clear UI messages when credentials are omitted:
 
-The MVP stores uploaded files locally only after deployment storage is configured. Configure a reverse proxy/TLS and a TURN service for production. Socket session records are removed on disconnect, so a user becomes offline only after their last tab/device disconnects.
+- **Google OAuth 2.0**: Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_CALLBACK_URL=http://localhost:5000/api/auth/google/callback` in Google Cloud Console & `.env`.
+- **Email Verification / Reset**: Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`. In development without SMTP, links are logged cleanly to the backend terminal.
+- **GIF Search**: Set `GIPHY_API_KEY` or `TENOR_API_KEY`.
+- **WebRTC TURN**: Set `TURN_SERVER_URL`, `TURN_USERNAME`, `TURN_PASSWORD` for reliable calls across strict NATs.
+- **LiveKit SFU (Group Video Scale)**: Set `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
+- **Object Storage (Production)**: Local validated disk storage is active by default under `uploads/`. Configure `S3_*` or `CLOUDINARY_*` env vars when migrating to cloud storage.
+
+## Documentation
+
+See [API_DOCS.md](./API_DOCS.md) for REST endpoint specs, Socket.IO event contracts, security model, and deployment notes.

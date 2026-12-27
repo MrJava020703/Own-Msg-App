@@ -7,14 +7,68 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ============================================
+// ENUMS
+// ============================================
+
 enum UserStatus {
   ONLINE
   OFFLINE
   AWAY
+  IN_CALL
+}
+
+enum LastSeenPrivacy {
+  EVERYONE
+  CONTACTS
+  NOBODY
+}
+
+enum StoryPrivacy {
+  EVERYONE
+  CONTACTS
+  SELECTED
+  EXCLUDE
+}
+
+enum ThemePreference {
+  DARK
+  LIGHT
+  SYSTEM
+}
+
+enum FontSizePreference {
+  SMALL
+  MEDIUM
+  LARGE
+}
+
+enum OAuthProvider {
+  GOOGLE
+}
+
+enum VerificationTokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+  EMAIL_CHANGE
+  CHAT_LOCK_RECOVERY
 }
 
 enum ConversationType {
   PRIVATE
+  GROUP
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum GroupMemberStatus {
+  ACTIVE
+  PENDING
+  REMOVED
 }
 
 enum MessageType {
@@ -23,8 +77,31 @@ enum MessageType {
   STICKER
   GIF
   IMAGE
+  VIDEO
+  AUDIO
+  VOICE
   FILE
+  MUSIC
+  STORY_REPLY
+  CALL
   SYSTEM
+}
+
+enum ReceiptStatus {
+  SENT
+  DELIVERED
+  READ
+}
+
+enum TypingState {
+  TYPING
+  RECORDING
+}
+
+enum StoryType {
+  IMAGE
+  VIDEO
+  TEXT
 }
 
 enum CallType {
@@ -41,57 +118,351 @@ enum CallStatus {
   FAILED
 }
 
+enum NotificationType {
+  MESSAGE
+  GROUP_MESSAGE
+  CALL_INCOMING
+  CALL_MISSED
+  GROUP_INVITE
+  STORY_REPLY
+  REACTION
+  GROUP_UPDATE
+  SYSTEM
+}
+
+enum MusicSource {
+  UPLOAD
+  LINK
+  PREVIEW
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  RESOLVED
+  DISMISSED
+}
+
+// ============================================
+// USERS, AUTH & SESSIONS
+// ============================================
+
 model User {
-  id               String                    @id @default(uuid())
-  displayName      String                    @db.VarChar(80)
-  avatar           String?
-  status           UserStatus                @default(OFFLINE)
-  lastSeen         DateTime?
-  createdAt        DateTime                  @default(now())
-  updatedAt        DateTime                  @updatedAt
-  sessions         UserSession[]
-  sentMessages     Message[]                 @relation("sentMessages")
-  receivedMessages Message[]                 @relation("receivedMessages")
-  reactions        MessageReaction[]
-  readReceipts     MessageRead[]
-  conversations    ConversationParticipant[]
-  outgoingCalls    Call[]                    @relation("outgoingCalls")
-  incomingCalls    Call[]                    @relation("incomingCalls")
+  id            String       @id @default(uuid())
+  displayName   String       @db.VarChar(80)
+  username      String?      @unique @db.VarChar(40)
+  email         String?      @unique @db.VarChar(180)
+  emailVerified DateTime?
+  avatar        String?
+  phone         String?      @db.VarChar(30)
+  status        UserStatus   @default(OFFLINE)
+  lastSeen      DateTime?
+  isActive      Boolean      @default(true)
+  termsAccepted Boolean      @default(false)
+  deletedAt     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  credential           UserCredential?
+  oauthAccounts        OAuthAccount[]
+  profile              UserProfile?
+  settings             UserSettings?
+  presence             UserPresence?
+  sessions             UserSession[]
+  verificationTokens   VerificationToken[]
+  contacts             Contact[]               @relation("userContacts")
+  contactOf            Contact[]               @relation("contactOfUser")
+  blockedUsers         BlockedUser[]           @relation("blocker")
+  blockedBy            BlockedUser[]           @relation("blocked")
+  conversations        ConversationParticipant[]
+  sentMessages         Message[]               @relation("sentMessages")
+  receivedMessages     Message[]               @relation("receivedMessages")
+  reactions            MessageReaction[]
+  readReceipts         MessageRead[]
+  receipts             MessageReceipt[]
+  messageDeletions     MessageDeletion[]
+  typingStatuses       TypingStatus[]
+  createdGroups        Group[]                 @relation("groupCreator")
+  groupMemberships     GroupMember[]
+  createdInvitations   GroupInvitation[]
+  stories              Story[]
+  storyViews           StoryView[]
+  storyReactions       StoryReaction[]
+  outgoingCalls        Call[]                  @relation("outgoingCalls")
+  incomingCalls        Call[]                  @relation("incomingCalls")
+  callParticipations   CallParticipant[]
+  notifications        Notification[]
+  lockedChats          LockedChat[]
+  playlists            Playlist[]
+  sharedMusic          SharedMusic[]
+  savedMessages        SavedMessage[]
+  reportsFiled         Report[]                @relation("reportsFiled")
+  reportsReceived      Report[]                @relation("reportsAgainstUser")
+  pushSubscriptions    PushSubscription[]
+  auditLogs            AuditLog[]
+  customStickers       Sticker[]
+  favoriteStickers     FavoriteSticker[]
 
   @@index([displayName])
+  @@index([username])
+  @@index([email])
   @@index([status])
 }
 
+model UserCredential {
+  id                String    @id @default(uuid())
+  userId            String    @unique
+  passwordHash      String?
+  passwordUpdatedAt DateTime?
+  chatLockPinHash   String?
+  chatLockUpdatedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model OAuthAccount {
+  id                String        @id @default(uuid())
+  userId            String
+  provider          OAuthProvider
+  providerAccountId String
+  email             String?
+  accessToken       String?
+  refreshToken      String?
+  expiresAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@index([email])
+}
+
+model UserProfile {
+  id            String    @id @default(uuid())
+  userId        String    @unique
+  bio           String    @default("") @db.VarChar(300)
+  statusMessage String    @default("") @db.VarChar(120)
+  website       String?   @db.VarChar(200)
+  location      String?   @db.VarChar(100)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserSettings {
+  id                      String             @id @default(uuid())
+  userId                  String             @unique
+  showOnlineStatus        Boolean            @default(true)
+  showLastSeen            LastSeenPrivacy    @default(EVERYONE)
+  readReceiptsEnabled     Boolean            @default(true)
+  typingIndicatorsEnabled Boolean            @default(true)
+  storyPrivacy            StoryPrivacy       @default(EVERYONE)
+  theme                   ThemePreference    @default(DARK)
+  chatWallpaper           String             @default("default") @db.VarChar(80)
+  fontSize                FontSizePreference @default(MEDIUM)
+  enterToSend             Boolean            @default(true)
+  messagePreviews         Boolean            @default(true)
+  mediaAutoDownload       Boolean            @default(true)
+  notifyMessages          Boolean            @default(true)
+  notifyCalls             Boolean            @default(true)
+  notifyGroups            Boolean            @default(true)
+  notifyStories           Boolean            @default(true)
+  notifySounds            Boolean            @default(true)
+  autoLockMinutes         Int                @default(5)
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 model UserSession {
-  id           String   @id @default(uuid())
-  userId       String
-  socketId     String   @unique
-  createdAt    DateTime @default(now())
-  lastActiveAt DateTime @updatedAt
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String    @id @default(uuid())
+  userId           String
+  socketId         String?   @unique
+  refreshTokenHash String?   @unique
+  userAgent        String?   @db.VarChar(300)
+  ipAddress        String?   @db.VarChar(64)
+  deviceName       String?   @db.VarChar(120)
+  isRevoked        Boolean   @default(false)
+  expiresAt        DateTime?
+  createdAt        DateTime  @default(now())
+  lastActiveAt     DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([socketId])
+  @@index([refreshTokenHash])
+}
+
+model VerificationToken {
+  id        String                @id @default(uuid())
+  userId    String?
+  email     String                @db.VarChar(180)
+  tokenHash String                @unique
+  type      VerificationTokenType
+  newEmail  String?               @db.VarChar(180)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime              @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([email, type])
+  @@index([userId])
+}
+
+model UserPresence {
+  id           String     @id @default(uuid())
+  userId       String     @unique
+  isOnline     Boolean    @default(false)
+  status       UserStatus @default(OFFLINE)
+  activeCallId String?
+  lastActiveAt DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([isOnline])
+}
+
+// ============================================
+// CONTACTS & BLOCKING
+// ============================================
+
+model Contact {
+  id            String   @id @default(uuid())
+  userId        String
+  contactUserId String
+  nickname      String?  @db.VarChar(80)
+  createdAt     DateTime @default(now())
+
+  user        User @relation("userContacts", fields: [userId], references: [id], onDelete: Cascade)
+  contactUser User @relation("contactOfUser", fields: [contactUserId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, contactUserId])
+  @@index([userId])
+}
+
+model BlockedUser {
+  id        String   @id @default(uuid())
+  blockerId String
+  blockedId String
+  reason    String?  @db.VarChar(200)
+  createdAt DateTime @default(now())
+
+  blocker User @relation("blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockerId])
+  @@index([blockedId])
+}
+
+// ============================================
+// CONVERSATIONS, GROUPS & MESSAGES
+// ============================================
+
+model Group {
+  id                String    @id @default(uuid())
+  name              String    @db.VarChar(100)
+  description       String    @default("") @db.VarChar(500)
+  avatar            String?
+  isPublic          Boolean   @default(false)
+  requireApproval   Boolean   @default(false)
+  onlyAdminsMessage Boolean   @default(false)
+  createdById       String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  createdBy    User              @relation("groupCreator", fields: [createdById], references: [id])
+  conversation Conversation?
+  members      GroupMember[]
+  invitations  GroupInvitation[]
+  calls        Call[]
+  reports      Report[]
+
+  @@index([name])
+  @@index([isPublic])
+  @@index([createdById])
+}
+
+model GroupMember {
+  id       String            @id @default(uuid())
+  groupId  String
+  userId   String
+  role     MemberRole        @default(MEMBER)
+  status   GroupMemberStatus @default(ACTIVE)
+  joinedAt DateTime          @default(now())
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([groupId, status])
+  @@index([userId])
+}
+
+model GroupInvitation {
+  id          String    @id @default(uuid())
+  groupId     String
+  token       String    @unique @db.VarChar(128)
+  createdById String
+  expiresAt   DateTime?
+  maxUses     Int?
+  useCount    Int       @default(0)
+  isRevoked   Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+
+  group     Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdBy User  @relation(fields: [createdById], references: [id])
+
+  @@index([groupId])
+  @@index([token])
 }
 
 model Conversation {
-  id           String                    @id @default(uuid())
-  type         ConversationType          @default(PRIVATE)
-  createdAt    DateTime                  @default(now())
-  updatedAt    DateTime                  @updatedAt
-  participants ConversationParticipant[]
-  messages     Message[]
+  id              String           @id @default(uuid())
+  type            ConversationType @default(PRIVATE)
+  groupId         String?          @unique
+  pinnedMessageId String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  deletedAt       DateTime?
+
+  group          Group?                    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  participants   ConversationParticipant[]
+  messages       Message[]
+  typingStatuses TypingStatus[]
+  lockedBy       LockedChat[]
+  calls          Call[]
+  sharedMusic    SharedMusic[]
 
   @@index([updatedAt])
+  @@index([type])
 }
 
 model ConversationParticipant {
-  id             String       @id @default(uuid())
+  id             String    @id @default(uuid())
   conversationId String
   userId         String
-  joinedAt       DateTime     @default(now())
-  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           MemberRole @default(MEMBER)
+  joinedAt       DateTime  @default(now())
+  lastReadAt     DateTime?
+  isArchived     Boolean   @default(false)
+  isMuted        Boolean   @default(false)
+  mutedUntil     DateTime?
+  isPinned       Boolean   @default(false)
+  clearedAt      DateTime?
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([conversationId, userId])
   @@index([userId])
@@ -99,38 +470,56 @@ model ConversationParticipant {
 }
 
 model Message {
-  id             String              @id @default(uuid())
-  conversationId String
-  senderId       String
-  receiverId     String
-  type           MessageType
-  content        String
-  createdAt      DateTime            @default(now())
-  updatedAt      DateTime            @updatedAt
-  editedAt       DateTime?
-  deletedAt      DateTime?
-  replyToId      String?
-  conversation   Conversation        @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         User                @relation("sentMessages", fields: [senderId], references: [id])
-  receiver       User                @relation("receivedMessages", fields: [receiverId], references: [id])
-  attachments    MessageAttachment[]
-  reactions      MessageReaction[]
-  readReceipts   MessageRead[]
+  id              String      @id @default(uuid())
+  conversationId  String
+  senderId        String
+  receiverId      String?
+  type            MessageType @default(TEXT)
+  content         String      @default("")
+  metadata        Json?
+  replyToId       String?
+  forwardedFromId String?
+  isPinned        Boolean     @default(false)
+  editedAt        DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  conversation Conversation        @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User                @relation("sentMessages", fields: [senderId], references: [id])
+  receiver     User?               @relation("receivedMessages", fields: [receiverId], references: [id])
+  replyTo      Message?            @relation("messageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]           @relation("messageReplies")
+  attachments  MessageAttachment[]
+  reactions    MessageReaction[]
+  readReceipts MessageRead[]
+  receipts     MessageReceipt[]
+  deletions    MessageDeletion[]
+  savedBy      SavedMessage[]
+  sharedMusic  SharedMusic[]
+  reports      Report[]
 
   @@index([conversationId, createdAt])
   @@index([senderId])
   @@index([receiverId])
+  @@index([isPinned])
 }
 
 model MessageAttachment {
-  id        String   @id @default(uuid())
-  messageId String
-  url       String
-  fileName  String
-  mimeType  String
-  fileSize  Int
-  createdAt DateTime @default(now())
-  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  id           String   @id @default(uuid())
+  messageId    String
+  url          String
+  fileName     String
+  mimeType     String
+  fileSize     Int
+  duration     Float?
+  width        Int?
+  height       Int?
+  thumbnailUrl String?
+  waveform     Json?
+  createdAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   @@index([messageId])
 }
@@ -141,8 +530,9 @@ model MessageReaction {
   userId    String
   emoji     String
   createdAt DateTime @default(now())
-  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId, emoji])
   @@index([messageId])
@@ -153,27 +543,344 @@ model MessageRead {
   messageId String
   userId    String
   readAt    DateTime @default(now())
-  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId])
   @@index([messageId])
 }
 
+model MessageReceipt {
+  id          String        @id @default(uuid())
+  messageId   String
+  userId      String
+  status      ReceiptStatus @default(DELIVERED)
+  deliveredAt DateTime?     @default(now())
+  readAt      DateTime?
+  createdAt   DateTime      @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([messageId])
+  @@index([userId])
+}
+
+model MessageDeletion {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  deletedAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId])
+}
+
+model TypingStatus {
+  id             String      @id @default(uuid())
+  conversationId String
+  userId         String
+  state          TypingState @default(TYPING)
+  updatedAt      DateTime    @updatedAt
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([conversationId])
+}
+
+model SavedMessage {
+  id        String   @id @default(uuid())
+  userId    String
+  messageId String
+  note      String?  @db.VarChar(300)
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, messageId])
+  @@index([userId])
+}
+
+model LockedChat {
+  id             String    @id @default(uuid())
+  userId         String
+  conversationId String
+  lockedAt       DateTime  @default(now())
+  lastUnlockedAt DateTime?
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, conversationId])
+  @@index([userId])
+}
+
+// ============================================
+// STORIES / STATUS
+// ============================================
+
+model Story {
+  id              String       @id @default(uuid())
+  userId          String
+  type            StoryType    @default(TEXT)
+  mediaUrl        String?
+  content         String?      @db.VarChar(700)
+  backgroundColor String?      @db.VarChar(40)
+  textColor       String?      @db.VarChar(40)
+  privacy         StoryPrivacy @default(EVERYONE)
+  allowedUserIds  String[]     @default([])
+  hiddenUserIds   String[]     @default([])
+  expiresAt       DateTime
+  createdAt       DateTime     @default(now())
+  deletedAt       DateTime?
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  views     StoryView[]
+  reactions StoryReaction[]
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model StoryView {
+  id       String   @id @default(uuid())
+  storyId  String
+  viewerId String
+  viewedAt DateTime @default(now())
+
+  story  Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  viewer User  @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@unique([storyId, viewerId])
+  @@index([storyId])
+}
+
+model StoryReaction {
+  id        String   @id @default(uuid())
+  storyId   String
+  userId    String
+  emoji     String   @db.VarChar(16)
+  createdAt DateTime @default(now())
+
+  story Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([storyId, userId, emoji])
+  @@index([storyId])
+}
+
+// ============================================
+// CALLS
+// ============================================
+
 model Call {
-  id         String     @id @default(uuid())
-  callerId   String
-  receiverId String
-  type       CallType
-  status     CallStatus @default(RINGING)
-  startedAt  DateTime?
-  endedAt    DateTime?
-  duration   Int?
-  createdAt  DateTime   @default(now())
-  caller     User       @relation("outgoingCalls", fields: [callerId], references: [id])
-  receiver   User       @relation("incomingCalls", fields: [receiverId], references: [id])
+  id             String     @id @default(uuid())
+  conversationId String?
+  callerId       String
+  receiverId     String?
+  groupId        String?
+  type           CallType
+  isGroup        Boolean    @default(false)
+  status         CallStatus @default(RINGING)
+  roomName       String?    @db.VarChar(120)
+  startedAt      DateTime?
+  endedAt        DateTime?
+  duration       Int?
+  createdAt      DateTime   @default(now())
+
+  conversation Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  caller       User              @relation("outgoingCalls", fields: [callerId], references: [id])
+  receiver     User?             @relation("incomingCalls", fields: [receiverId], references: [id])
+  group        Group?            @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  participants CallParticipant[]
 
   @@index([callerId])
   @@index([receiverId])
+  @@index([groupId])
+  @@index([conversationId])
   @@index([createdAt])
+}
+
+model CallParticipant {
+  id          String    @id @default(uuid())
+  callId      String
+  userId      String
+  joinedAt    DateTime  @default(now())
+  leftAt      DateTime?
+  isMuted     Boolean   @default(false)
+  isCameraOff Boolean   @default(false)
+
+  call Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, userId])
+  @@index([callId])
+  @@index([userId])
+}
+
+// ============================================
+// MUSIC & STICKERS
+// ============================================
+
+model Playlist {
+  id          String   @id @default(uuid())
+  userId      String
+  name        String   @db.VarChar(100)
+  description String?  @db.VarChar(300)
+  coverUrl    String?
+  isPublic    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tracks PlaylistTrack[]
+
+  @@index([userId])
+}
+
+model PlaylistTrack {
+  id         String      @id @default(uuid())
+  playlistId String
+  title      String      @db.VarChar(160)
+  artist     String      @default("Unknown Artist") @db.VarChar(120)
+  album      String?     @db.VarChar(120)
+  url        String
+  coverUrl   String?
+  duration   Float?
+  source     MusicSource @default(UPLOAD)
+  position   Int         @default(0)
+  addedAt    DateTime    @default(now())
+
+  playlist Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+
+  @@index([playlistId])
+}
+
+model SharedMusic {
+  id             String      @id @default(uuid())
+  userId         String
+  conversationId String?
+  messageId      String?
+  title          String      @db.VarChar(160)
+  artist         String      @default("Unknown Artist") @db.VarChar(120)
+  album          String?     @db.VarChar(120)
+  url            String
+  coverUrl       String?
+  duration       Float?
+  source         MusicSource @default(UPLOAD)
+  createdAt      DateTime    @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  message      Message?      @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([conversationId])
+}
+
+model Sticker {
+  id         String   @id @default(uuid())
+  userId     String?
+  name       String   @db.VarChar(80)
+  category   String   @default("General") @db.VarChar(40)
+  imageUrl   String
+  isAnimated Boolean  @default(false)
+  isCustom   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user      User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  favorites FavoriteSticker[]
+
+  @@index([category])
+  @@index([userId])
+}
+
+model FavoriteSticker {
+  id        String   @id @default(uuid())
+  userId    String
+  stickerId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sticker Sticker @relation(fields: [stickerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, stickerId])
+  @@index([userId])
+}
+
+// ============================================
+// NOTIFICATIONS, PUSH, REPORTS & AUDIT
+// ============================================
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType
+  title     String           @db.VarChar(160)
+  body      String           @db.VarChar(400)
+  data      Json?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Report {
+  id              String       @id @default(uuid())
+  reporterId      String
+  targetUserId    String?
+  targetMessageId String?
+  targetGroupId   String?
+  reason          String       @db.VarChar(120)
+  details         String?      @db.VarChar(1000)
+  status          ReportStatus @default(PENDING)
+  createdAt       DateTime     @default(now())
+
+  reporter      User     @relation("reportsFiled", fields: [reporterId], references: [id], onDelete: Cascade)
+  targetUser    User?    @relation("reportsAgainstUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+  targetMessage Message? @relation(fields: [targetMessageId], references: [id], onDelete: SetNull)
+  targetGroup   Group?   @relation(fields: [targetGroupId], references: [id], onDelete: SetNull)
+
+  @@index([reporterId])
+  @@index([status])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  action     String   @db.VarChar(100)
+  entityType String?  @db.VarChar(60)
+  entityId   String?  @db.VarChar(100)
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(64)
+  userAgent  String?  @db.VarChar(300)
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action])
 }

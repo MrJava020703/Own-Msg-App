@@ -1,513 +1,678 @@
-import type { Server, Socket } from "socket.io";
-import type {
-  ClientToServerEvents,
-  ServerToClientEvents,
-} from "../types/index.js";
+import type { Server, Socket } from 'socket.io';
+import type { ClientToServerEvents, ServerToClientEvents } from '../types/index.js';
+import { prisma } from '../config/database.js';
+import { ACCESS_COOKIE, verifyAccessToken } from '../utils/tokens.js';
+import { userService } from '../services/user.service.js';
+import { conversationService } from '../services/conversation.service.js';
+import { messageService } from '../services/message.service.js';
+import { canViewerSeeOnlineStatus, isBlockedBetween } from '../services/privacy.service.js';
+import { notificationService, registerNotificationEmitter } from '../services/notification.service.js';
+import { cache, CacheKeys } from '../utils/cache.js';
 
-import { users } from "../services/user.service.js";
-import { conversations } from "../services/conversation.service.js";
-import { messages } from "../services/message.service.js";
-import { prisma } from "../config/database.js";
+type AuthedSocket = Socket<ClientToServerEvents, ServerToClientEvents> & {
+  data: { userId: string; displayName: string; sessionId: string };
+};
 
-type S = Socket<ClientToServerEvents, ServerToClientEvents>;
+function parseCookies(header?: string): Record<string, string> {
+  if (!header) return {};
+  const result: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    result[key] = val;
+  }
+  return result;
+}
 
-const ok = (ack: any, data: any) =>
-  ack?.({
-    success: true,
-    data,
-  });
-
+const ok = (ack: any, data: any) => ack?.({ success: true, data });
 const fail = (ack: any, error: unknown) =>
   ack?.({
     success: false,
-    error: error instanceof Error ? error.message : "Request failed",
+    error: error instanceof Error ? error.message : 'Request failed',
+    code: (error as any)?.code,
   });
 
-export function socketHandlers(
-  io: Server<ClientToServerEvents, ServerToClientEvents>
-) {
-  /**
-   * userId -> socket IDs
-   * This is used only for direct user notifications/presence.
-   */
+export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEvents>) {
+  // userId -> set of active socket IDs (multi-tab / multi-device)
   const activeSockets = new Map<string, Set<string>>();
 
-  /**
-   * socketId -> userId
-   */
-  const socketOwners = new Map<string, string>();
-
-  const emitToUser = (
-    userId: string,
-    event: string,
-    payload: unknown
-  ) => {
-    const socketIds = activeSockets.get(userId);
-
-    if (!socketIds) return;
-
-    for (const socketId of socketIds) {
-      io.to(socketId).emit(event as any, payload);
+  const emitToUser = (userId: string, event: string, payload: unknown) => {
+    const set = activeSockets.get(userId);
+    if (!set) return;
+    for (const sid of set) {
+      io.to(sid).emit(event as any, payload);
     }
   };
 
-  const emitPresence = async (userId: string) => {
-    const user = await users.public(userId);
+  registerNotificationEmitter(emitToUser);
 
-    if (!user) return;
-
-    io.emit("presence:updated", {
-      userId,
-      status: user.status,
-      lastSeen: user.lastSeen,
+  const emitPresenceRespectingPrivacy = async (targetUserId: string, status: 'ONLINE' | 'OFFLINE' | 'IN_CALL' | 'AWAY') => {
+    const target = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, lastSeen: true, settings: { select: { showOnlineStatus: true, showLastSeen: true } } },
     });
+    if (!target) return;
+
+    const showOnline = target.settings?.showOnlineStatus ?? true;
+    const showLastSeen = target.settings?.showLastSeen ?? 'EVERYONE';
+
+    // Only emit to connected viewers allowed to see this presence (batched in parallel)
+    const viewerIds = Array.from(activeSockets.keys());
+    await Promise.all(
+      viewerIds.map(async (viewerId) => {
+        if (viewerId === targetUserId) {
+          emitToUser(viewerId, 'presence:updated', {
+            userId: targetUserId,
+            status,
+            lastSeen: target.lastSeen,
+          });
+          return;
+        }
+        if (!showOnline) {
+          emitToUser(viewerId, 'presence:updated', {
+            userId: targetUserId,
+            status: 'OFFLINE',
+            lastSeen: null,
+          });
+          return;
+        }
+        const allowed = await canViewerSeeOnlineStatus(targetUserId, viewerId);
+        if (!allowed) {
+          emitToUser(viewerId, 'presence:updated', {
+            userId: targetUserId,
+            status: 'OFFLINE',
+            lastSeen: null,
+          });
+          return;
+        }
+        emitToUser(viewerId, 'presence:updated', {
+          userId: targetUserId,
+          status,
+          lastSeen: showLastSeen === 'EVERYONE' ? target.lastSeen : null,
+        });
+      })
+    );
   };
 
-  const registerSocket = async (userId: string, socketId: string) => {
-    const existingOwner = socketOwners.get(socketId);
+  // Authenticate every WebSocket connection via HTTP-only cookie or handshake token
+  io.use(async (socket, next) => {
+    try {
+      const cookies = parseCookies(socket.handshake.headers.cookie);
+      const token =
+        cookies[ACCESS_COOKIE] ||
+        (typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '');
 
-    if (existingOwner && existingOwner !== userId) {
-      const oldSet = activeSockets.get(existingOwner);
+      if (!token) return next(new Error('UNAUTHORIZED'));
 
-      oldSet?.delete(socketId);
+      const payload = verifyAccessToken(token);
+      const sessKey = CacheKeys.session(payload.sid);
+      const userKey = CacheKeys.userAuth(payload.sub);
 
-      if (!oldSet?.size) {
-        activeSockets.delete(existingOwner);
+      let session = cache.get<{ id: string; userId: string; isRevoked: boolean; expiresAt: string | null } | null>(sessKey);
+      let user = cache.get<{ id: string; displayName: string; isActive: boolean; deletedAt: string | null } | null>(userKey);
+
+      const tasks: Promise<void>[] = [];
+      if (session === undefined) {
+        tasks.push(
+          prisma.userSession
+            .findUnique({ where: { id: payload.sid }, select: { id: true, userId: true, isRevoked: true, expiresAt: true } })
+            .then((r) => {
+              session = r ? { id: r.id, userId: r.userId, isRevoked: r.isRevoked, expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null } : null;
+              cache.set(sessKey, session, session ? 20_000 : 5_000);
+            })
+        );
       }
+      if (user === undefined) {
+        tasks.push(
+          prisma.user
+            .findUnique({ where: { id: payload.sub }, select: { id: true, displayName: true, isActive: true, deletedAt: true } })
+            .then((r) => {
+              user = r ? { id: r.id, displayName: r.displayName, isActive: r.isActive, deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null } : null;
+              cache.set(userKey, user, user ? 30_000 : 5_000);
+            })
+        );
+      }
+      if (tasks.length > 0) await Promise.all(tasks);
+
+      if (!session || session.isRevoked || session.userId !== payload.sub) {
+        return next(new Error('SESSION_REVOKED'));
+      }
+      if (!user || !user.isActive || user.deletedAt) {
+        return next(new Error('ACCOUNT_INACTIVE'));
+      }
+
+      socket.data.userId = user.id;
+      socket.data.displayName = user.displayName;
+      socket.data.sessionId = payload.sid;
+      next();
+    } catch {
+      next(new Error('UNAUTHORIZED'));
+    }
+  });
+
+  io.on('connection', async (rawSocket) => {
+    const socket = rawSocket as AuthedSocket;
+    const { userId, displayName } = socket.data;
+
+    let set = activeSockets.get(userId);
+    const firstConnection = !set || set.size === 0;
+    if (!set) {
+      set = new Set();
+      activeSockets.set(userId, set);
+    }
+    set.add(socket.id);
+
+    await userService.attachSocket(userId, socket.id).catch(() => null);
+    if (firstConnection) {
+      void emitPresenceRespectingPrivacy(userId, 'ONLINE');
     }
 
-    socketOwners.set(socketId, userId);
-
-    let socketSet = activeSockets.get(userId);
-
-    if (!socketSet) {
-      socketSet = new Set<string>();
-      activeSockets.set(userId, socketSet);
+    // Automatically join all active conversation rooms for this user
+    const memberships = await prisma.conversationParticipant.findMany({
+      where: { userId },
+      select: { conversationId: true },
+    });
+    for (const m of memberships) {
+      await socket.join(`conversation:${m.conversationId}`);
     }
 
-    const firstConnection = socketSet.size === 0;
-
-    socketSet.add(socketId);
-
-    await users.attach(userId, socketId);
-
-    return firstConnection;
-  };
-
-  io.on("connection", (socket: S) => {
-    let userId: string | undefined;
-
-    /**
-     * LOGIN / RECONNECT
-     */
-    socket.on("user:join", async (payload, ack) => {
-      try {
-        const user = await users.public(payload.userId);
-
-        if (!user) {
-          throw new Error("Unknown user");
-        }
-
-        userId = user.id;
-
-        const firstConnection = await registerSocket(
-          user.id,
-          socket.id
-        );
-
-        ok(ack, await users.public(user.id));
-
-        if (firstConnection) {
-          await emitPresence(user.id);
-        }
-      } catch (error) {
-        fail(ack, error);
-      }
+    socket.on('presence:heartbeat', () => {
+      void userService.heartbeat(userId);
     });
 
-    /**
-     * CREATE / GET PRIVATE CONVERSATION
-     */
-    socket.on("conversation:create", async (payload, ack) => {
+    socket.on('conversation:join', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
-        }
-
-        const conversation = await conversations.privateFor(
-          userId,
-          payload.receiverId
-        );
-
-        ok(ack, conversation);
-      } catch (error) {
-        fail(ack, error);
-      }
-    });
-
-    /**
-     * JOIN CONVERSATION ROOM
-     *
-     * Every client must join its conversation room.
-     */
-    socket.on("conversation:join", async (payload, ack) => {
-      try {
-        if (!userId) {
-          throw new Error("Join first");
-        }
-
-        await conversations.assertMember(
-          payload.conversationId,
-          userId
-        );
-
+        await conversationService.assertMember(payload.conversationId, userId);
         await socket.join(`conversation:${payload.conversationId}`);
-
         ok(ack, true);
-      } catch (error) {
-        fail(ack, error);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * SEND MESSAGE
-     */
-    socket.on("message:send", async (payload, ack) => {
+    socket.on('conversation:leave', (payload) => {
+      void socket.leave(`conversation:${payload.conversationId}`);
+    });
+
+    socket.on('conversation:create', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
-        }
+        const conv = await conversationService.privateFor(userId, payload.receiverId);
+        await socket.join(`conversation:${conv.id}`);
+        ok(ack, conv);
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
 
-        const message = await messages.create(userId, payload);
-
-        /**
-         * ACK sender immediately.
-         */
+    // SEND MESSAGE (persists first, then delivers once to each member — zero duplicates!)
+    socket.on('message:send', async (payload, ack) => {
+      try {
+        const message = await messageService.create(userId, payload);
         ok(ack, message);
 
-        /**
-         * Sender's other tabs/devices.
-         */
-        emitToUser(userId, "message:sent", message);
-
-        /**
-         * Receiver's all connected tabs/devices.
-         */
-        emitToUser(
-          payload.receiverId,
-          "message:new",
-          message
-        );
-
-        /**
-         * Conversation room fallback.
-         * Useful when both clients are already inside the room.
-         */
-        io.to(`conversation:${payload.conversationId}`).emit(
-          "message:new",
-          message
-        );
-      } catch (error) {
-        fail(ack, error);
-      }
-    });
-
-    /**
-     * DELIVERED
-     */
-    socket.on("message:delivered", async (payload, ack) => {
-      try {
-        if (!userId) {
-          throw new Error("Join first");
-        }
-
-        const message = await messages.deliver(
-          payload.messageId,
-          userId
-        );
-
-        emitToUser(message.senderId, "message:delivered", {
-          messageId: message.id,
-          userId,
-          deliveredAt: new Date(),
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: message.conversationId },
+          select: { userId: true, isMuted: true },
         });
 
-        ok(ack, true);
-      } catch (error) {
-        fail(ack, error);
+        for (const p of participants) {
+          if (p.userId === userId) {
+            emitToUser(p.userId, 'message:sent', message);
+          } else {
+            emitToUser(p.userId, 'message:new', message);
+            // Persist notification for offline users
+            if (!activeSockets.has(p.userId) && !p.isMuted) {
+              void notificationService.create({
+                userId: p.userId,
+                type: message.receiverId ? 'MESSAGE' : 'GROUP_MESSAGE',
+                title: message.sender.displayName,
+                body:
+                  message.type === 'TEXT'
+                    ? message.content.slice(0, 140)
+                    : `Sent a ${message.type.toLowerCase()}`,
+                data: { conversationId: message.conversationId, messageId: message.id },
+              });
+            }
+          }
+        }
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * READ
-     */
-    socket.on("message:read", async (payload, ack) => {
+    socket.on('message:delivered', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
-        }
-
-        const readMessages = await messages.markRead(
-          payload.conversationId,
-          userId
-        );
-
-        for (const message of readMessages) {
-          emitToUser(message.senderId, "message:read", {
-            messageId: message.id,
+        const receipt = await messageService.markDelivered(payload.messageId, userId);
+        if (receipt) {
+          emitToUser(receipt.senderId, 'message:delivered', {
+            messageId: receipt.messageId,
+            conversationId: receipt.conversationId,
             userId,
-            readAt: new Date(),
+            deliveredAt: receipt.deliveredAt,
           });
         }
-
         ok(ack, true);
-      } catch (error) {
-        fail(ack, error);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * EDIT
-     */
-    socket.on("message:edit", async (payload, ack) => {
+    socket.on('message:read', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
+        const rows = await messageService.markRead(payload.conversationId, userId);
+        for (const r of rows) {
+          emitToUser(r.senderId, 'message:read', {
+            messageId: r.id,
+            conversationId: payload.conversationId,
+            userId,
+            readAt: r.readAt,
+          });
         }
-
-        const message = await messages.edit(
-          payload.messageId,
-          userId,
-          payload.content
-        );
-
-        emitToUser(message.senderId, "message:updated", message);
-        emitToUser(message.receiverId, "message:updated", message);
-
-        ok(ack, message);
-      } catch (error) {
-        fail(ack, error);
+        ok(ack, true);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * DELETE
-     */
-    socket.on("message:delete", async (payload, ack) => {
+    socket.on('message:edit', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
+        const updated = await messageService.edit(payload.messageId, userId, payload.content);
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: updated.conversationId },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'message:updated', updated);
         }
-
-        const message = await messages.remove(
-          payload.messageId,
-          userId
-        );
-
-        emitToUser(message.senderId, "message:deleted", message);
-        emitToUser(message.receiverId, "message:deleted", message);
-
-        ok(ack, message);
-      } catch (error) {
-        fail(ack, error);
+        ok(ack, updated);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * REACTION
-     */
-    socket.on("message:react", async (payload, ack) => {
+    socket.on('message:delete', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
+        const scope = payload.scope ?? 'EVERYONE';
+        const result = await messageService.remove(payload.messageId, userId, scope);
+        if (scope === 'ME') {
+          emitToUser(userId, 'message:deleted', {
+            messageId: result.id,
+            conversationId: result.conversationId,
+            scope: 'ME',
+          });
+        } else {
+          const participants = await prisma.conversationParticipant.findMany({
+            where: { conversationId: result.conversationId },
+            select: { userId: true },
+          });
+          for (const p of participants) {
+            emitToUser(p.userId, 'message:deleted', {
+              messageId: result.id,
+              conversationId: result.conversationId,
+              scope: 'EVERYONE',
+              message: result.message,
+            });
+          }
         }
-
-        const message = await messages.react(
-          payload.messageId,
-          userId,
-          payload.emoji
-        );
-
-        emitToUser(message.senderId, "message:reaction", message);
-        emitToUser(message.receiverId, "message:reaction", message);
-
-        ok(ack, message);
-      } catch (error) {
-        fail(ack, error);
+        ok(ack, result);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * TYPING START
-     */
-    socket.on("typing:start", async (payload) => {
-      if (!userId) return;
-
-      const user = await users.public(userId);
-
-      if (!user) return;
-
-      emitToUser(payload.receiverId, "typing:start", {
-        conversationId: payload.conversationId,
-        user,
-      });
-    });
-
-    /**
-     * TYPING STOP
-     */
-    socket.on("typing:stop", (payload) => {
-      if (!userId) return;
-
-      emitToUser(payload.receiverId, "typing:stop", {
-        conversationId: payload.conversationId,
-        userId,
-      });
-    });
-
-    /**
-     * CALL INITIATE
-     */
-    socket.on("call:initiate", async (payload, ack) => {
+    socket.on('message:react', async (payload, ack) => {
       try {
-        if (!userId) {
-          throw new Error("Join first");
+        const updated = await messageService.react(payload.messageId, userId, payload.emoji);
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: updated.conversationId },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'message:reaction', updated);
         }
+        ok(ack, updated);
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
+
+    socket.on('message:pin', async (payload, ack) => {
+      try {
+        const updated = await messageService.togglePin(payload.messageId, userId, payload.pinned);
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: updated.conversationId },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'message:pinned', updated);
+        }
+        ok(ack, updated);
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
+
+    socket.on('typing:start', async (payload) => {
+      try {
+        const settings = await prisma.userSettings.findUnique({
+          where: { userId },
+          select: { typingIndicatorsEnabled: true },
+        });
+        if (settings && !settings.typingIndicatorsEnabled) return;
+        await conversationService.assertMember(payload.conversationId, userId);
+
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: payload.conversationId, userId: { not: userId } },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'typing:start', {
+            conversationId: payload.conversationId,
+            userId,
+            displayName,
+            state: payload.state ?? 'TYPING',
+          });
+        }
+      } catch {
+        // Ignore unauthorized typing events
+      }
+    });
+
+    socket.on('typing:stop', async (payload) => {
+      try {
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: payload.conversationId, userId: { not: userId } },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'typing:stop', {
+            conversationId: payload.conversationId,
+            userId,
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    // ============================================
+    // VOICE / VIDEO / GROUP CALL SIGNALING
+    // ============================================
+
+    socket.on('call:initiate', async (payload, ack) => {
+      try {
+        if (payload.groupId) {
+          const member = await prisma.groupMember.findUnique({
+            where: { groupId_userId: { groupId: payload.groupId, userId } },
+            include: { group: { select: { name: true } } },
+          });
+          if (!member || member.status !== 'ACTIVE') {
+            throw new Error('Not a member of this group');
+          }
+          const call = await prisma.call.create({
+            data: {
+              callerId: userId,
+              groupId: payload.groupId,
+              conversationId: payload.conversationId,
+              type: payload.type,
+              isGroup: true,
+              status: 'ACCEPTED',
+              roomName: `group-${payload.groupId}-${Date.now()}`,
+              startedAt: new Date(),
+              participants: { create: { userId } },
+            },
+          });
+          const caller = await userService.getRawPublic(userId);
+          const groupMembers = await prisma.groupMember.findMany({
+            where: { groupId: payload.groupId, status: 'ACTIVE', userId: { not: userId } },
+            select: { userId: true },
+          });
+          if (caller) {
+            for (const gm of groupMembers) {
+              emitToUser(gm.userId, 'call:incoming', { call, caller, groupName: member.group.name });
+            }
+          }
+          ok(ack, call);
+          return;
+        }
+
+        if (!payload.receiverId) throw new Error('Receiver required');
+        const block = await isBlockedBetween(userId, payload.receiverId);
+        if (block.any) throw new Error('Unable to place call to this user');
 
         const call = await prisma.call.create({
           data: {
             callerId: userId,
             receiverId: payload.receiverId,
+            conversationId: payload.conversationId,
             type: payload.type,
+            status: 'RINGING',
           },
         });
-
-        const caller = await users.public(userId);
-
+        const caller = await userService.getRawPublic(userId);
         if (caller) {
-          emitToUser(payload.receiverId, "call:incoming", {
-            call,
-            caller,
-          });
+          emitToUser(payload.receiverId, 'call:incoming', { call, caller });
+          if (!activeSockets.has(payload.receiverId)) {
+            void notificationService.create({
+              userId: payload.receiverId,
+              type: 'CALL_MISSED',
+              title: `Missed ${payload.type.toLowerCase()} call`,
+              body: `From ${caller.displayName}`,
+              data: { callId: call.id, callerId: userId },
+            });
+          }
         }
-
         ok(ack, call);
-      } catch (error) {
-        fail(ack, error);
+      } catch (err) {
+        fail(ack, err);
       }
     });
 
-    /**
-     * CALL STATUS
-     */
-    const callEvents = [
-      ["call:accept", "ACCEPTED", "call:accepted"],
-      ["call:reject", "REJECTED", "call:rejected"],
-      ["call:end", "ENDED", "call:ended"],
+    const callTransitions = [
+      ['call:accept', 'ACCEPTED', 'call:accepted'],
+      ['call:reject', 'REJECTED', 'call:rejected'],
+      ['call:end', 'ENDED', 'call:ended'],
     ] as const;
 
-    for (const [event, status, notifyEvent] of callEvents) {
-      socket.on(event as never, async (payload: any, ack: any) => {
+    const recordCallMessage = async (updated: {
+      id: string;
+      conversationId: string | null;
+      callerId: string;
+      receiverId: string | null;
+      type: 'VOICE' | 'VIDEO';
+      status: string;
+      duration: number | null;
+      startedAt: Date | null;
+      endedAt: Date | null;
+      isGroup: boolean;
+    }) => {
+      try {
+        let convId = updated.conversationId;
+        // Fallback: look up private conversation if conversationId wasn't passed
+        if (!convId && !updated.isGroup && updated.receiverId) {
+          const existing = await prisma.conversation.findFirst({
+            where: {
+              type: 'PRIVATE',
+              deletedAt: null,
+              AND: [
+                { participants: { some: { userId: updated.callerId } } },
+                { participants: { some: { userId: updated.receiverId } } },
+              ],
+            },
+            select: { id: true },
+          });
+          convId = existing?.id ?? null;
+        }
+        if (!convId) return;
+
+        const label =
+          updated.status === 'MISSED'
+            ? `Missed ${updated.type === 'VIDEO' ? 'video' : 'voice'} call`
+            : updated.status === 'REJECTED'
+            ? `Declined ${updated.type === 'VIDEO' ? 'video' : 'voice'} call`
+            : `${updated.type === 'VIDEO' ? 'Video' : 'Voice'} call`;
+
+        const msg = await messageService.create(updated.callerId, {
+          conversationId: convId,
+          receiverId: updated.receiverId,
+          type: 'CALL',
+          content: label,
+          metadata: {
+            callId: updated.id,
+            callType: updated.type,
+            callStatus: updated.status,
+            duration: updated.duration ?? 0,
+            callerId: updated.callerId,
+            receiverId: updated.receiverId,
+            startedAt: updated.startedAt?.toISOString() ?? null,
+            endedAt: updated.endedAt?.toISOString() ?? null,
+            isGroup: updated.isGroup,
+          },
+        });
+
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: convId },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          if (p.userId === updated.callerId) emitToUser(p.userId, 'message:sent', msg);
+          else emitToUser(p.userId, 'message:new', msg);
+        }
+      } catch (err) {
+        console.warn('[call] failed to persist call log message:', err);
+      }
+    };
+
+    for (const [event, status, notifyEvent] of callTransitions) {
+      socket.on(event as never, async (payload: { callId: string }, ack: any) => {
         try {
-          if (!userId) {
-            throw new Error("Join first");
+          const call = await prisma.call.findUniqueOrThrow({ where: { id: payload.callId } });
+          if (!call.isGroup && call.callerId !== userId && call.receiverId !== userId) {
+            throw new Error('Call access denied');
+          }
+          // Avoid duplicate terminal transitions overwriting duration or duplicating messages
+          const alreadyTerminal = call.status === 'ENDED' || call.status === 'REJECTED' || call.status === 'MISSED';
+          if (alreadyTerminal && (status === 'ENDED' || status === 'REJECTED')) {
+            ok(ack, call);
+            return;
           }
 
-          const call = await prisma.call.findUniqueOrThrow({
-            where: {
-              id: payload.callId,
-            },
-          });
+          const now = new Date();
+          const duration =
+            status === 'ENDED' && call.startedAt
+              ? Math.max(0, Math.round((now.getTime() - call.startedAt.getTime()) / 1000))
+              : call.duration;
 
-          if (
-            call.callerId !== userId &&
-            call.receiverId !== userId
-          ) {
-            throw new Error("Call access denied");
-          }
+          const nextStatus = call.status === 'RINGING' && status === 'ENDED' ? 'MISSED' : status;
 
-          const updatedCall = await prisma.call.update({
-            where: {
-              id: call.id,
-            },
+          const updated = await prisma.call.update({
+            where: { id: call.id },
             data: {
-              status,
-              startedAt:
-                status === "ACCEPTED"
-                  ? new Date()
-                  : call.startedAt,
-              endedAt:
-                status === "ENDED"
-                  ? new Date()
-                  : call.endedAt,
+              status: nextStatus,
+              startedAt: status === 'ACCEPTED' ? now : call.startedAt,
+              endedAt: status === 'ENDED' || status === 'REJECTED' ? now : call.endedAt,
+              duration,
             },
           });
 
-          emitToUser(
-            updatedCall.callerId,
-            notifyEvent,
-            {
-              call: updatedCall,
-            }
-          );
+          if (updated.callerId) emitToUser(updated.callerId, notifyEvent, { call: updated });
+          if (updated.receiverId) emitToUser(updated.receiverId, notifyEvent, { call: updated });
 
-          emitToUser(
-            updatedCall.receiverId,
-            notifyEvent,
-            {
-              call: updatedCall,
+          if (nextStatus === 'ENDED' || nextStatus === 'REJECTED' || nextStatus === 'MISSED') {
+            if (updated.callerId) emitToUser(updated.callerId, 'call:history-updated', { call: updated });
+            if (updated.receiverId) emitToUser(updated.receiverId, 'call:history-updated', { call: updated });
+            if (updated.isGroup && updated.groupId) {
+              const gms = await prisma.groupMember.findMany({
+                where: { groupId: updated.groupId, status: 'ACTIVE' },
+                select: { userId: true },
+              });
+              for (const gm of gms) emitToUser(gm.userId, 'call:history-updated', { call: updated });
             }
-          );
+            void recordCallMessage(updated);
+          }
 
-          ok(ack, updatedCall);
-        } catch (error) {
-          fail(ack, error);
+          if (updated.status === 'MISSED' && updated.receiverId) {
+            const caller = await userService.getRawPublic(updated.callerId);
+            void notificationService.create({
+              userId: updated.receiverId,
+              type: 'CALL_MISSED',
+              title: `Missed ${updated.type.toLowerCase()} call`,
+              body: `From ${caller?.displayName ?? 'Someone'}`,
+              data: { callId: updated.id },
+            });
+          }
+
+          ok(ack, updated);
+        } catch (err) {
+          fail(ack, err);
         }
       });
     }
 
-    /**
-     * WEBRTC SIGNALING
-     */
-    const webrtcEvents = [
-      "webrtc:offer",
-      "webrtc:answer",
-      "webrtc:ice-candidate",
-    ] as const;
-
-    for (const event of webrtcEvents) {
-      socket.on(event, (payload: any) => {
-        if (!userId) return;
-
-        emitToUser(payload.targetId, event, {
-          ...payload,
-          fromId: userId,
+    socket.on('call:join-group', async (payload, ack) => {
+      try {
+        const call = await prisma.call.findUniqueOrThrow({ where: { id: payload.callId } });
+        if (!call.isGroup || !call.groupId) throw new Error('Not a group call');
+        await prisma.callParticipant.upsert({
+          where: { callId_userId: { callId: call.id, userId } },
+          create: { callId: call.id, userId },
+          update: { leftAt: null },
         });
+        const me = await userService.getRawPublic(userId);
+        const others = await prisma.callParticipant.findMany({
+          where: { callId: call.id, leftAt: null, userId: { not: userId } },
+          select: { userId: true },
+        });
+        if (me) {
+          for (const o of others) {
+            emitToUser(o.userId, 'call:group-participant', { callId: call.id, user: me, action: 'joined' });
+          }
+        }
+        ok(ack, call);
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
+
+    socket.on('call:leave-group', async (payload, ack) => {
+      try {
+        await prisma.callParticipant.updateMany({
+          where: { callId: payload.callId, userId },
+          data: { leftAt: new Date() },
+        });
+        const me = await userService.getRawPublic(userId);
+        const others = await prisma.callParticipant.findMany({
+          where: { callId: payload.callId, leftAt: null },
+          select: { userId: true },
+        });
+        if (me) {
+          for (const o of others) {
+            emitToUser(o.userId, 'call:group-participant', { callId: payload.callId, user: me, action: 'left' });
+          }
+        }
+        ok(ack, true);
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
+
+    // WebRTC peer signaling
+    for (const evt of ['webrtc:offer', 'webrtc:answer', 'webrtc:ice-candidate'] as const) {
+      socket.on(evt, (payload: any) => {
+        if (!payload?.targetId) return;
+        emitToUser(payload.targetId, evt, { ...payload, fromId: userId });
       });
     }
 
-    /**
-     * DISCONNECT
-     */
-    socket.on("disconnect", async () => {
-      const id =
-        userId ??
-        socketOwners.get(socket.id);
-
-      socketOwners.delete(socket.id);
-
-      if (!id) return;
-
-      const socketSet = activeSockets.get(id);
-
-      socketSet?.delete(socket.id);
-
-      await users.detach(socket.id);
-
-      if (!socketSet?.size) {
-        activeSockets.delete(id);
-
-        await emitPresence(id);
+    socket.on('disconnect', async () => {
+      const setRef = activeSockets.get(userId);
+      setRef?.delete(socket.id);
+      await userService.detachSocket(socket.id).catch(() => null);
+      if (!setRef || setRef.size === 0) {
+        activeSockets.delete(userId);
+        void emitPresenceRespectingPrivacy(userId, 'OFFLINE');
       }
     });
   });
