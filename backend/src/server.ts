@@ -86,6 +86,8 @@ app.use(errorHandler);
 
 const server = createServer(app);
 const io = new Server(server, {
+  pingInterval: 5000,
+  pingTimeout: 5000,
   cors: {
     origin: env.CLIENT_URL,
     credentials: true,

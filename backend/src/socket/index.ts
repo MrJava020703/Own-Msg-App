@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import { userService } from '../services/user.service.js';
 import { conversationService } from '../services/conversation.service.js';
 import { messageService } from '../services/message.service.js';
-import { canViewerSeeOnlineStatus, isBlockedBetween } from '../services/privacy.service.js';
+import { canViewerSeeOnlineStatus, getContactUserIds, isBlockedBetween } from '../services/privacy.service.js';
 import { notificationService, registerNotificationEmitter } from '../services/notification.service.js';
 import { cache, CacheKeys } from '../utils/cache.js';
 
@@ -38,6 +38,31 @@ const fail = (ack: any, error: unknown) =>
 export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEvents>) {
   // userId -> set of active socket IDs (multi-tab / multi-device)
   const activeSockets = new Map<string, Set<string>>();
+  const visibleSockets = new Map<string, Set<string>>();
+  const presenceStates = new Map<string, boolean>();
+  const presenceWrites = new Map<string, Promise<void>>();
+
+  const updateVisibility = (userId: string, socketId: string, visible: boolean) => {
+    const sockets = visibleSockets.get(userId) ?? new Set<string>();
+    if (visible) sockets.add(socketId);
+    else sockets.delete(socketId);
+    if (sockets.size) visibleSockets.set(userId, sockets);
+    else visibleSockets.delete(userId);
+    const online = sockets.size > 0;
+    if (presenceStates.get(userId) === online) return;
+    presenceStates.set(userId, online);
+    const write = (presenceWrites.get(userId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      await userService.setPresence(userId, online);
+      await emitPresenceRespectingPrivacy(userId, online ? 'ONLINE' : 'OFFLINE');
+    }).catch(() => { if (presenceStates.get(userId) === online) presenceStates.delete(userId); });
+    presenceWrites.set(userId, write);
+    void write.finally(() => {
+      if (presenceWrites.get(userId) === write) {
+        presenceWrites.delete(userId);
+        if (!activeSockets.has(userId)) presenceStates.delete(userId);
+      }
+    });
+  };
 
   const emitToUser = (userId: string, event: string, payload: unknown) => {
     const set = activeSockets.get(userId);
@@ -58,6 +83,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
 
     const showOnline = target.settings?.showOnlineStatus ?? true;
     const showLastSeen = target.settings?.showLastSeen ?? 'EVERYONE';
+    const contacts = showLastSeen === 'CONTACTS' ? await getContactUserIds(targetUserId) : new Set<string>();
 
     // Only emit to connected viewers allowed to see this presence (batched in parallel)
     const viewerIds = Array.from(activeSockets.keys());
@@ -91,7 +117,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
         emitToUser(viewerId, 'presence:updated', {
           userId: targetUserId,
           status,
-          lastSeen: showLastSeen === 'EVERYONE' ? target.lastSeen : null,
+          lastSeen: showLastSeen === 'EVERYONE' || (showLastSeen === 'CONTACTS' && contacts.has(viewerId)) ? target.lastSeen : null,
         });
       })
     );
@@ -175,17 +201,13 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     const { userId, displayName } = socket.data;
 
     let set = activeSockets.get(userId);
-    const firstConnection = !set || set.size === 0;
     if (!set) {
       set = new Set();
       activeSockets.set(userId, set);
     }
     set.add(socket.id);
 
-    void userService.attachSocket(userId, socket.id).catch(() => null);
-    if (firstConnection) {
-      void emitPresenceRespectingPrivacy(userId, 'ONLINE');
-    }
+    updateVisibility(userId, socket.id, socket.handshake.auth?.visible !== false);
 
     // Automatically join all active conversation rooms for this user
     void prisma.conversationParticipant.findMany({
@@ -196,7 +218,10 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     }).catch(() => null);
 
     socket.on('presence:heartbeat', () => {
-      void userService.heartbeat(userId);
+      // Visibility controls online status. Hidden tabs can still receive messages.
+    });
+    socket.on('presence:visibility', (p) => {
+      if (typeof p?.visible === 'boolean') updateVisibility(userId, socket.id, p.visible);
     });
 
     socket.on('conversation:join', async (payload, ack) => {
@@ -264,7 +289,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
                   senderName: message.sender.displayName,
                 },
               });
-            } else if (!activeSockets.has(p.userId) && !p.isMuted) {
+            } else if (!visibleSockets.has(p.userId) && !p.isMuted) {
               void notificationService.create({
                 userId: p.userId,
                 type: message.receiverId ? 'MESSAGE' : 'GROUP_MESSAGE',
@@ -783,11 +808,10 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     socket.on('disconnect', async () => {
       const setRef = activeSockets.get(userId);
       setRef?.delete(socket.id);
-      await userService.detachSocket(socket.id).catch(() => null);
       if (!setRef || setRef.size === 0) {
         activeSockets.delete(userId);
-        void emitPresenceRespectingPrivacy(userId, 'OFFLINE');
       }
+      updateVisibility(userId, socket.id, false);
     });
   });
 }

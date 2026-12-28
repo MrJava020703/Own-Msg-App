@@ -26,6 +26,7 @@ import { api, resolveMediaUrl, uploadFileWithProgress } from '../../services/api
 import { socket } from '../../services/socket';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, Modal, formatDuration } from '../common/UI';
+import { ProfilePhoto } from '../common/ProfilePhoto';
 import { MessageBubble } from './MessageBubble';
 import type { Conversation, GifItem, MentionData, Message, StickerItem, User } from '../../types';
 
@@ -610,20 +611,18 @@ export function ChatPanel({
           <button onClick={onBackMobile} className="md:hidden p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer" aria-label="Back">
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <button onClick={onToggleInfo} className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer">
-            <Avatar
+          <div className="flex items-center gap-3 min-w-0 flex-1 text-left">
+            <ProfilePhoto
               name={headerTitle}
               src={conversation.type === 'GROUP' ? conversation.group?.avatar : peer?.avatar}
-              status={peer?.status}
-              showStatus={conversation.type === 'PRIVATE' && !peer?.isOnlineHidden}
             />
-            <div className="min-w-0">
+            <button onClick={onToggleInfo} className="min-w-0 text-left cursor-pointer">
               <h2 className="text-sm font-semibold truncate">{headerTitle}</h2>
               <p className={`text-xs truncate ${typingLabel || peer?.status === 'ONLINE' ? 'text-emerald-400' : 'text-[var(--text-muted)]'}`}>
                 {headerSubtitle}
               </p>
-            </div>
-          </button>
+            </button>
+          </div>
           <div className="flex items-center gap-0.5">
             <button onClick={() => setSearchOpen((v) => !v)} title="Search" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
               <Search className="w-4 h-4" />
@@ -1004,7 +1003,7 @@ export function ChatPanel({
               type="button"
               onClick={() => setViewOnceNext((v) => !v)}
               title={viewOnceNext ? 'Next photo/video will be View Once' : 'Toggle View Once for next photo/video'}
-              className={`w-8 h-8 mb-1 rounded-full border-2 text-[11px] font-bold flex items-center justify-center shrink-0 cursor-pointer transition ${
+              className={`w-8 h-8 mb-1 rounded-full border-2 text-[11px] font-bold hidden md:flex items-center justify-center shrink-0 cursor-pointer transition ${
                 viewOnceNext
                   ? 'border-emerald-400 bg-emerald-500/20 text-emerald-400'
                   : 'border-[var(--border-strong)] text-[var(--text-muted)] hover:text-[var(--text)]'

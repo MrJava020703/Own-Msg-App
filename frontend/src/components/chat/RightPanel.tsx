@@ -24,6 +24,7 @@ import {
 import { api, resolveMediaUrl } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, formatBytes, formatDuration } from '../common/UI';
+import { ProfilePhoto } from '../common/ProfilePhoto';
 import type { CallRecord, Conversation, GroupDetail, Message, User } from '../../types';
 
 export function RightPanel({
@@ -209,7 +210,7 @@ export function RightPanel({
       <div className="flex-1 overflow-y-auto">
         {/* Profile Header */}
         <div className="p-5 text-center border-b border-[var(--border)]">
-          <Avatar
+          <ProfilePhoto
             name={isGroup ? group?.name || 'Group' : peer?.displayName || 'User'}
             src={isGroup ? group?.avatar : peer?.avatar}
             size="xl"

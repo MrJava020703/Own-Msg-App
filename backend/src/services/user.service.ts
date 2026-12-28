@@ -255,6 +255,19 @@ export const userService = {
     });
   },
 
+  async setPresence(userId: string, online: boolean) {
+    const now = new Date();
+    const status = online ? 'ONLINE' : 'OFFLINE';
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: userId }, data: { status, ...(!online ? { lastSeen: now } : {}) } }),
+      prisma.userPresence.upsert({
+        where: { userId },
+        create: { userId, isOnline: online, status, lastActiveAt: now },
+        update: { isOnline: online, status, lastActiveAt: now, ...(!online ? { activeCallId: null } : {}) },
+      }),
+    ]);
+  },
+
   async attachSocket(userId: string, socketId: string) {
     await prisma.userSession.upsert({
       where: { socketId },

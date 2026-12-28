@@ -7,6 +7,7 @@ import { AppError, asyncHandler, ok } from '../utils/errors.js';
 import { sanitizeUsersForViewer } from '../services/privacy.service.js';
 import { assertStoryVisible, visibleStories } from '../services/story-privacy.service.js';
 import { notificationService } from '../services/notification.service.js';
+import { isPushEndpoint, pushConfigured } from '../services/push.service.js';
 import { cache, CacheKeys } from '../utils/cache.js';
 
 export const socialRouter = Router();
@@ -16,6 +17,24 @@ socialRouter.use(requireAuth);
 // ============================================
 // STORIES / STATUS UPDATES (24h expiration)
 // ============================================
+
+socialRouter.get('/stories/privacy/recipients', asyncHandler(async (req, res) => {
+  const userId = req.authUser!.id;
+  const [chats, contacts] = await Promise.all([
+    prisma.conversation.findMany({
+      where: { type: 'PRIVATE', deletedAt: null, participants: { some: { userId } } },
+      select: { participants: { select: { userId: true } },
+        messages: { where: { senderId: userId, deletedAt: null }, take: 1, select: { id: true } } },
+    }),
+    prisma.contact.findMany({ where: { userId }, select: { contactUserId: true } }),
+  ]);
+  const approved = new Set(contacts.map((c) => c.contactUserId));
+  const ids = chats.flatMap((c) => c.participants.map((p) => p.userId)
+    .filter((id) => id !== userId && (c.messages.length > 0 || approved.has(id))));
+  const users = await prisma.user.findMany({ where: { id: { in: ids }, deletedAt: null },
+    select: { id: true, displayName: true, username: true, avatar: true } });
+  ok(res, users);
+}));
 
 socialRouter.get(
   '/stories',
@@ -28,8 +47,8 @@ socialRouter.get(
         expiresAt: { gt: now },
         OR: [
           { userId: viewerId },
-          { user: { contacts: { some: { contactUserId: viewerId } } } },
-          { user: { settings: { is: { storyPrivacy: 'SELECTED', storyAllowedUserIds: { has: viewerId } } } } },
+          { user: { conversations: { some: { conversation: { type: 'PRIVATE', deletedAt: null,
+            participants: { some: { userId: viewerId } } } } } } },
         ],
       },
       include: {
@@ -569,12 +588,16 @@ socialRouter.post(
   })
 );
 
+socialRouter.get('/push/config', (_req, res) => {
+  ok(res, { publicKey: pushConfigured ? env.VAPID_PUBLIC_KEY : null });
+});
+
 socialRouter.post(
   '/push/subscribe',
   asyncHandler(async (req, res) => {
     const input = z
       .object({
-        endpoint: z.string().url(),
+        endpoint: z.string().url().refine(isPushEndpoint, 'Unsupported push service.'),
         keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
       })
       .parse(req.body);
@@ -595,3 +618,9 @@ socialRouter.post(
     ok(res, { subscribed: true });
   })
 );
+
+socialRouter.delete('/push/subscribe', asyncHandler(async (req, res) => {
+  const { endpoint } = z.object({ endpoint: z.string().url() }).parse(req.body);
+  await prisma.pushSubscription.deleteMany({ where: { userId: req.authUser!.id, endpoint } });
+  ok(res, { unsubscribed: true });
+}));

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Eye, Trash2, X, ChevronLeft, ChevronRight, ImagePlus, Type, Send } from 'lucide-react';
 import { api, resolveMediaUrl } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
@@ -393,8 +394,15 @@ export function StoriesBar() {
           </div>
         </div>
       )}
-      <Modal open={viewersOpen} onClose={() => setViewersOpen(false)} title="Story viewers" maxWidth="max-w-sm">
-        <div className="space-y-3 max-h-[60dvh] overflow-y-auto">
+      {viewersOpen && createPortal(
+        <div className="fixed inset-0 z-[160] bg-black/65 flex items-center justify-center p-4" onClick={() => setViewersOpen(false)}>
+          <section role="dialog" aria-modal="true" aria-label="Story viewers" onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+            <header className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
+              <h3 className="font-semibold">Story viewers</h3>
+              <button aria-label="Close viewers" onClick={() => setViewersOpen(false)} className="p-2"><X className="w-4 h-4" /></button>
+            </header>
+        <div className="space-y-3 max-h-[60dvh] overflow-y-auto p-5">
           {viewers === null ? <p>Loading viewers...</p> : viewers.length ? viewers.map(({ viewer, viewedAt }) => (
             <div key={viewer.id} className="flex items-center gap-3">
               <Avatar name={viewer.displayName} src={viewer.avatar} size="sm" />
@@ -404,7 +412,9 @@ export function StoriesBar() {
             </div>
           )) : <p className="text-sm text-[var(--text-muted)]">Nobody has viewed this story yet.</p>}
         </div>
-      </Modal>
+          </section>
+        </div>, document.body
+      )}
     </>
   );
 }

@@ -19,12 +19,14 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const id = event.notification.data?.conversationId;
+  const url = id && /^[a-f0-9-]{36}$/i.test(id) ? '/app?c=' + encodeURIComponent(id) : '/app';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
-        if ('focus' in client) return client.focus();
+        if ('focus' in client) return client.navigate(url).then((next) => (next || client).focus());
       }
-      return self.clients.openWindow('/app');
+      return self.clients.openWindow(url);
     })
   );
 });

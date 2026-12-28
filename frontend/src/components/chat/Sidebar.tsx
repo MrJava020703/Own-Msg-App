@@ -26,6 +26,7 @@ import {
 import { api } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, BrandLogo, Button, Modal, SkeletonRow, formatDuration, formatShortTime } from '../common/UI';
+import { ProfilePhoto } from '../common/ProfilePhoto';
 import { StoriesBar } from './StoriesBar';
 import { CommunitiesPanel } from './CommunitiesView';
 import type { CallRecord, Conversation, User } from '../../types';
@@ -417,17 +418,13 @@ export function Sidebar({
                     selected ? 'bg-[var(--accent-soft)] border border-blue-500/25' : 'hover:bg-[var(--bg-hover)] border border-transparent'
                   }`}
                 >
+                  <ProfilePhoto name={titleOf(c)} src={c.type === 'GROUP' ? c.group?.avatar : peer?.avatar}
+                    status={peer?.status} showStatus={c.type === 'PRIVATE' && !peer?.isOnlineHidden} />
                   <button
                     type="button"
                     onClick={() => onSelectConversation(c)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
                   >
-                    <Avatar
-                      name={titleOf(c)}
-                      src={c.type === 'GROUP' ? c.group?.avatar : peer?.avatar}
-                      status={peer?.status}
-                      showStatus={c.type === 'PRIVATE' && !peer?.isOnlineHidden}
-                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-sm font-semibold truncate flex items-center gap-1.5">
@@ -496,10 +493,12 @@ export function Sidebar({
 
       {/* Bottom Dock */}
       <div className="px-3 py-2.5 border-t border-[var(--border)] flex items-center justify-between gap-1 bg-[var(--bg-elevated)]/60">
-        <button onClick={() => { setQuery(''); onOpenSettings(); }} className="flex items-center gap-2 min-w-0 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-hover)] text-left cursor-pointer flex-1">
-          <Avatar name={user?.displayName ?? 'Me'} src={user?.avatar} size="xs" status="ONLINE" showStatus />
+        <div className="flex items-center gap-2 min-w-0 px-2 py-1.5 flex-1">
+          <ProfilePhoto name={user?.displayName ?? 'Me'} src={user?.avatar} size="xs" status="ONLINE" showStatus />
+          <button onClick={() => { setQuery(''); onOpenSettings(); }} className="min-w-0 text-left cursor-pointer">
           <span className="text-xs font-medium truncate">{user?.displayName}</span>
-        </button>
+          </button>
+        </div>
         <button onClick={() => setMusicDrawerOpen(true)} title="Music Player" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
           <Music2 className="w-4 h-4" />
         </button>

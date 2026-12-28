@@ -1,5 +1,6 @@
 import type { NotificationType } from '@prisma/client';
 import { prisma } from '../config/database.js';
+import { sendBrowserPush } from './push.service.js';
 
 let emitter: ((userId: string, event: string, payload: unknown) => void) | null = null;
 
@@ -32,6 +33,7 @@ export const notificationService = {
       data: n.data,
       createdAt: n.createdAt,
     });
+    void sendBrowserPush(input.userId, input.type, n.title, n.body, n.data).catch(() => null);
     return n;
   },
 

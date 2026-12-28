@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({
+  conversation: { findMany: vi.fn() },
   contact: { findMany: vi.fn() },
   userSettings: { findMany: vi.fn() },
   blockedUser: { findMany: vi.fn() },
@@ -15,23 +16,32 @@ const story = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  db.conversation.findMany.mockResolvedValue([]);
   db.contact.findMany.mockResolvedValue([]);
   db.userSettings.findMany.mockResolvedValue([]);
   db.blockedUser.findMany.mockResolvedValue([]);
 });
 
 describe('story visibility', () => {
+  it('does not grant access merely because a stranger started a chat', async () => {
+    db.conversation.findMany.mockResolvedValue([{
+      participants: [{ userId: 'author' }, { userId: 'stranger' }], messages: [],
+    }]);
+    expect(await visibleStories([story], 'stranger')).toEqual([]);
+    db.contact.findMany.mockResolvedValue([{ userId: 'author' }]);
+    expect(await visibleStories([story], 'stranger')).toEqual([story]);
+  });
+
   it('defaults to the author’s contacts and permits the author', async () => {
     expect(await visibleStories([story], 'stranger')).toEqual([]);
     expect(await visibleStories([story], 'author')).toEqual([story]);
-    db.contact.findMany.mockResolvedValue([{ userId: 'author' }]);
+    db.conversation.findMany.mockResolvedValue([{ participants: [{ userId: 'author' }, { userId: 'contact' }], messages: [{ senderId: 'author' }] }]);
     expect(await visibleStories([story], 'contact')).toEqual([story]);
-    expect(db.contact.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId: { in: ['author'] }, contactUserId: 'contact' },
-    }));
+    expect(db.conversation.findMany).toHaveBeenCalled();
   });
 
   it('enforces selected users, exclusions, blocks and expiration', async () => {
+    db.conversation.findMany.mockResolvedValue([{ participants: [{ userId: 'author' }, { userId: 'chosen' }], messages: [{ senderId: 'author' }] }]);
     db.userSettings.findMany.mockResolvedValue([{
       userId: 'author', storyPrivacy: 'SELECTED', storyAllowedUserIds: ['chosen'], storyHiddenUserIds: [],
     }]);
@@ -40,7 +50,7 @@ describe('story visibility', () => {
     db.blockedUser.findMany.mockResolvedValue([{ blockerId: 'author', blockedId: 'chosen' }]);
     expect(await visibleStories([story], 'chosen')).toEqual([]);
     db.blockedUser.findMany.mockResolvedValue([]);
-    db.contact.findMany.mockResolvedValue([{ userId: 'author' }]);
+    db.conversation.findMany.mockResolvedValue([{ participants: [{ userId: 'author' }, { userId: 'hidden' }, { userId: 'contact' }], messages: [{ senderId: 'author' }] }]);
     db.userSettings.findMany.mockResolvedValue([{
       userId: 'author', storyPrivacy: 'EXCLUDE', storyAllowedUserIds: [], storyHiddenUserIds: ['hidden'],
     }]);

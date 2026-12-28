@@ -79,6 +79,7 @@ export interface ClientToServerEvents {
   'typing:start': (p: { conversationId: string; state?: 'TYPING' | 'RECORDING' }) => void;
   'typing:stop': (p: { conversationId: string }) => void;
   'presence:heartbeat': () => void;
+  'presence:visibility': (p: { visible: boolean }) => void;
   'call:initiate': (p: { receiverId?: string; groupId?: string; conversationId?: string; type: 'VOICE' | 'VIDEO' }, a: Ack<Call>) => void;
   'call:accept': (p: { callId: string }, a: Ack<Call>) => void;
   'call:reject': (p: { callId: string }, a: Ack<Call>) => void;

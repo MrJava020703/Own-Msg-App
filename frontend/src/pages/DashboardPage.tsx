@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PhoneIncoming, PhoneMissed, PhoneOutgoing } from 'lucide-react';
 import { api, ApiError, tryRefresh } from '../services/api';
 import { socket } from '../services/socket';
+import { disablePushForLogout, showBrowserMessage } from '../services/notifications';
 import { notifyAuthChange, useAppStore } from '../store/useAppStore';
 import { Sidebar, type SidebarTab } from '../components/chat/Sidebar';
 import { ChatPanel } from '../components/chat/ChatPanel';
@@ -215,6 +216,26 @@ export function DashboardPage() {
   useEffect(() => {
     if (!user) return;
 
+    const reportVisibility = () => {
+      const visible = document.visibilityState === 'visible' && document.hasFocus() && navigator.onLine;
+      if (socket.connected) socket.emit('presence:visibility', { visible });
+    };
+    const onOnline = () => { if (!socket.connected) socket.connect(); else reportVisibility(); };
+    const onOffline = () => { socket.disconnect(); };
+    const onPageHide = () => {
+      if (socket.connected) socket.emit('presence:visibility', { visible: false });
+    };
+    document.addEventListener('visibilitychange', reportVisibility);
+    window.addEventListener('focus', reportVisibility);
+    const onBlur = () => { if (socket.connected) socket.emit('presence:visibility', { visible: false }); };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', reportVisibility);
+    socket.on('connect', reportVisibility);
+    if (!navigator.onLine) socket.disconnect();
+
     const heartbeat = window.setInterval(() => {
       if (socket.connected) socket.emit('presence:heartbeat');
     }, 30_000);
@@ -253,15 +274,18 @@ export function DashboardPage() {
           .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
       });
 
+      const viewing = m.conversationId === activeIdRef.current &&
+        document.visibilityState === 'visible' && document.hasFocus();
       if (m.conversationId === activeIdRef.current) {
         setMessages((prev) => mergeSorted(prev, [m]));
         socket.emit('message:delivered', { messageId: m.id }, () => {});
-        socket.emit('message:read', { conversationId: m.conversationId }, () => {});
+        if (viewing) socket.emit('message:read', { conversationId: m.conversationId }, () => {});
       } else {
         socket.emit('message:delivered', { messageId: m.id }, () => {});
-        if ('Notification' in window && Notification.permission === 'granted' && user.settings?.notifyMessages !== false) {
-          new Notification(m.sender.displayName, { body: m.content || `Sent a ${m.type.toLowerCase()}` });
-        }
+      }
+      if (!viewing && user.settings?.notifyMessages !== false &&
+          !localStorage.getItem('relay-push-subscribed')) {
+        void showBrowserMessage(m, user.settings?.messagePreviews !== false);
       }
     };
 
@@ -393,6 +417,14 @@ export function DashboardPage() {
 
     return () => {
       window.clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', reportVisibility);
+      window.removeEventListener('focus', reportVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', reportVisibility);
+      socket.off('connect', reportVisibility);
       socket.off('connect_error', onConnectError);
       socket.off('disconnect', onDisconnect);
       socket.off('message:new', onNewMessage);
@@ -445,6 +477,7 @@ export function DashboardPage() {
 
   const handleLogout = async () => {
     socket.disconnect();
+    await disablePushForLogout().catch(() => null);
     await api('/auth/logout', { method: 'POST' }).catch(() => null);
     notifyAuthChange('logout');
     setUser(null);

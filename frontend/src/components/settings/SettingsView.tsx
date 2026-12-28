@@ -11,8 +11,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { api, API_BASE, uploadFileWithProgress } from '../../services/api';
+import { enablePushNotifications } from '../../services/notifications';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, Input } from '../common/UI';
+import { ProfilePhoto } from '../common/ProfilePhoto';
 import { StoryPrivacySettings } from '../chat/StoryPrivacySettings';
 import type { AuthUser, FontSizePreference, LastSeenPrivacy, ThemePreference, UserSettings } from '../../types';
 
@@ -123,15 +125,15 @@ export function SettingsView({
   };
 
   const enableBrowserNotifications = async () => {
-    if (!('Notification' in window)) {
-      toast({ title: 'Notifications not supported in this browser', tone: 'warning' });
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    toast({
-      title: perm === 'granted' ? 'Browser notifications enabled' : 'Permission denied',
-      tone: perm === 'granted' ? 'success' : 'warning',
-    });
+    try {
+      const result = await enablePushNotifications();
+      toast({
+        title: result === 'enabled' ? 'Browser push enabled' : result === 'local-only'
+          ? 'Alerts enabled while Relay is open. Server push keys are required for closed-browser alerts.'
+          : result === 'denied' ? 'Notification permission denied' : 'Notifications not supported',
+        tone: result === 'enabled' || result === 'local-only' ? 'success' : 'warning',
+      });
+    } catch { toast({ title: 'Could not enable browser push', tone: 'error' }); }
   };
 
   const revokeSession = async (id: string) => {
@@ -181,8 +183,8 @@ export function SettingsView({
   );
 
   return (
-    <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
-      <div className="w-full max-w-3xl h-[min(86vh,680px)] rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl flex flex-col md:flex-row overflow-hidden">
+    <div className="fixed inset-0 z-[85] flex items-center justify-center p-2 sm:p-4 bg-black/65 backdrop-blur-sm">
+      <div className="w-full max-w-3xl h-[min(94dvh,680px)] rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl flex flex-col md:flex-row overflow-hidden">
         {/* Nav */}
         <div className="md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg-elevated)] p-3 flex md:flex-col gap-1 overflow-x-auto">
           <div className="hidden md:flex items-center justify-between px-3 py-2 mb-2">
@@ -208,19 +210,19 @@ export function SettingsView({
         </div>
 
         {/* Content */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)]">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--border)]">
             <h4 className="font-semibold capitalize">{tab === 'privacy' ? 'Privacy & Security' : tab}</h4>
             <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer">
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5">
             {tab === 'account' && (
               <>
                 <div className="flex items-center gap-4">
-                  <Avatar name={user.displayName} src={user.avatar} size="xl" />
+                  <ProfilePhoto name={user.displayName} src={user.avatar} size="xl" />
                   <div>
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer hover:bg-[var(--bg-hover)]">
                       <Upload className="w-3.5 h-3.5" /> Change Photo
