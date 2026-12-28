@@ -259,6 +259,8 @@ export function ChatPanel({
     }
   }, [toast]);
 
+  useEffect(() => () => { if (oncePreview) URL.revokeObjectURL(oncePreview.url); }, [oncePreview]);
+
   if (!conversation || !user) {
     return (
       <section className={`flex-1 flex flex-col items-center justify-center p-8 text-center chat-wallpaper-${wallpaper}`}>
@@ -409,8 +411,6 @@ export function ChatPanel({
       }
     }
   };
-
-  useEffect(() => () => { if (oncePreview) URL.revokeObjectURL(oncePreview.url); }, [oncePreview]);
 
   const chooseMobileAttachment = (kind: 'gallery' | 'camera' | 'video' | 'document' | 'once') => {
     const input = mobileFileRef.current;
