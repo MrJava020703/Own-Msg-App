@@ -1,4 +1,4 @@
-import webpush from 'web-push';
+import { sendNotification } from 'web-push';
 import { env } from '../config/env.js';
 import { prisma } from '../config/database.js';
 import type { NotificationType } from '@prisma/client';
@@ -25,7 +25,7 @@ export async function sendBrowserPush(userId: string, type: NotificationType, ti
   if (type === 'CALL_MISSED' && settings?.notifyCalls === false) return;
   const payload = JSON.stringify({ title, body: settings?.messagePreviews === false ? 'New activity on Relay' : body, data });
   await Promise.all(subscriptions.filter((s) => isPushEndpoint(s.endpoint)).map((s) =>
-    webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, {
+    sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, {
       vapidDetails: { subject: env.VAPID_SUBJECT!, publicKey: env.VAPID_PUBLIC_KEY!, privateKey: env.VAPID_PRIVATE_KEY! },
       TTL: 60,
     }).catch(() => undefined)
