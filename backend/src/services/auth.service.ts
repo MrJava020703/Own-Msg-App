@@ -76,7 +76,7 @@ async function createSessionTokens(userId: string, req: Request, rememberMe = tr
   const sessionId = crypto.randomUUID();
   const jti = randomToken(16);
   const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
-  const refreshToken = signRefreshToken(userId, sessionId, jti);
+  const refreshToken = signRefreshToken(userId, sessionId, jti, expiresAt);
   const accessToken = signAccessToken(userId, sessionId);
 
   const session = await prisma.userSession.create({
@@ -88,6 +88,7 @@ async function createSessionTokens(userId: string, req: Request, rememberMe = tr
       ipAddress: (req.ip ?? req.socket?.remoteAddress)?.slice(0, 64),
       deviceName: parseDeviceName(req.get('user-agent')),
       expiresAt,
+      rememberMe,
     },
   });
 
@@ -255,7 +256,19 @@ export const authService = {
       throw new AppError(401, 'SESSION_REVOKED', 'Session has been revoked.');
     }
 
-    if (session.refreshTokenHash !== incomingHash) {
+    // Derive the successor deterministically so simultaneous tabs can receive the
+    // same rotated cookie without treating a concurrent refresh as token theft.
+    const expiresAt = session.expiresAt;
+    if (!expiresAt || expiresAt <= new Date()) {
+      throw new AppError(401, 'SESSION_EXPIRED', 'Session expired. Please sign in again.');
+    }
+    const nextJti = crypto.createHmac('sha256', env.JWT_REFRESH_SECRET).update(refreshToken).digest('hex');
+    const newRefreshToken = signRefreshToken(session.userId, session.id, nextJti, expiresAt);
+    const nextHash = sha256(newRefreshToken);
+    const recentlyRotated = () =>
+      Date.now() - session.lastActiveAt.getTime() < 10_000 && session.refreshTokenHash === nextHash;
+
+    if (session.refreshTokenHash !== incomingHash && !recentlyRotated()) {
       // Refresh token reuse detection -> revoke session!
       await prisma.userSession.update({ where: { id: session.id }, data: { isRevoked: true } });
       await logAudit('auth.refresh_reuse_detected', { userId: session.userId, req });
@@ -267,19 +280,21 @@ export const authService = {
       throw new AppError(401, 'SESSION_EXPIRED', 'Session expired. Please sign in again.');
     }
 
-    // Rotate refresh token
-    const newJti = randomToken(16);
-    const newRefreshToken = signRefreshToken(session.userId, session.id, newJti);
     const newAccessToken = signAccessToken(session.userId, session.id);
 
-    await prisma.userSession.update({
-      where: { id: session.id },
-      data: {
-        refreshTokenHash: sha256(newRefreshToken),
-        lastActiveAt: new Date(),
-        userAgent: req.get('user-agent')?.slice(0, 300),
-      },
-    });
+    if (session.refreshTokenHash === incomingHash) {
+      const rotated = await prisma.userSession.updateMany({
+        where: { id: session.id, refreshTokenHash: incomingHash, isRevoked: false },
+        data: { refreshTokenHash: nextHash, lastActiveAt: new Date() },
+      });
+      if (!rotated.count) {
+        const current = await prisma.userSession.findUnique({ where: { id: session.id } });
+        if (!current || current.isRevoked || current.refreshTokenHash !== nextHash ||
+            Date.now() - current.lastActiveAt.getTime() >= 10_000) {
+          throw new AppError(401, 'SESSION_REVOKED', 'Session is no longer valid.');
+        }
+      }
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: session.userId },
@@ -293,6 +308,7 @@ export const authService = {
       user: serializeMe(user),
       accessToken: newAccessToken,
       refreshToken: newRefreshToken,
+      rememberMe: session.rememberMe,
     };
   },
 

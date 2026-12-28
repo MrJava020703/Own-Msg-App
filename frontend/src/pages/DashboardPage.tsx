@@ -226,6 +226,11 @@ export function DashboardPage() {
         });
       }
     };
+    const onDisconnect = (reason: string) => {
+      if (reason === 'io server disconnect') {
+        void tryRefresh().then((ok) => { if (ok && !socket.connected) socket.connect(); });
+      }
+    };
 
     const onNewMessage = (m: Message) => {
       setConversations((prev) => {
@@ -366,6 +371,7 @@ export function DashboardPage() {
     const onCallHistoryUpdated = () => void loadCalls();
 
     socket.on('connect_error', onConnectError);
+    socket.on('disconnect', onDisconnect);
     socket.on('message:new', onNewMessage);
     socket.on('message:sent', onMessageSent);
     socket.on('message:updated', onMessageUpdated);
@@ -388,6 +394,7 @@ export function DashboardPage() {
     return () => {
       window.clearInterval(heartbeat);
       socket.off('connect_error', onConnectError);
+      socket.off('disconnect', onDisconnect);
       socket.off('message:new', onNewMessage);
       socket.off('message:sent', onMessageSent);
       socket.off('message:updated', onMessageUpdated);

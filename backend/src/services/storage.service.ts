@@ -104,10 +104,10 @@ export async function persistUploadedFile(
   const safeName = sanitizeFileName(file.originalname);
   const purpose = (opts.purpose || 'general').slice(0, 40);
 
-  if (env.STORAGE_DRIVER === 'db' || opts.isViewOnce) {
+  if (env.STORAGE_DRIVER === 'db' || opts.isViewOnce || purpose === 'stories') {
     const rawBuf = file.buffer ?? (file.path ? fs.readFileSync(file.path) : Buffer.alloc(0));
     const dataBytes = new Uint8Array(rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength)) as Uint8Array<ArrayBuffer>;
-    if (file.path && opts.isViewOnce) {
+    if (file.path && (opts.isViewOnce || purpose === 'stories')) {
       fs.unlink(file.path, () => null);
     }
     const asset = await prisma.mediaAsset.create({

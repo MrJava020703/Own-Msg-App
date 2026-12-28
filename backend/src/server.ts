@@ -1,4 +1,7 @@
 import express from 'express';
+import path from 'node:path';
+import { authorizeStoryMedia } from './routes/media.routes.js';
+import { prisma } from './config/database.js';
 import { createServer } from 'node:http';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -52,9 +55,22 @@ app.use('/api', api);
 // Serve uploaded media safely (disable script execution / sniffing)
 app.use(
   '/uploads',
-  (_req, res, next) => {
+    async (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    next();
+      try {
+        const suffix = path.posix.normalize(decodeURIComponent(req.originalUrl.split('?')[0]).replaceAll('\\', '/'));
+        if (!suffix.startsWith('/uploads/')) {
+          res.sendStatus(404);
+          return;
+        }
+        const story = await prisma.story.findFirst({ where: { mediaUrl: { endsWith: suffix, mode: 'insensitive' } }, select: { id: true } });
+        if (story || suffix.toLowerCase().startsWith('/uploads/stories/')) {
+          await authorizeStoryMedia(req, res, suffix);
+          res.setHeader('Cache-Control', 'private, no-store');
+          res.setHeader('Vary', 'Cookie');
+        }
+        next();
+      } catch (err) { next(err); }
   },
   express.static(env.UPLOAD_PATH)
 );

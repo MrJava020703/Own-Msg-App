@@ -32,14 +32,11 @@ export function signAccessToken(userId: string, sessionId: string): string {
   return jwt.sign({ sub: userId, sid: sessionId, type: 'access' } satisfies AccessTokenPayload, env.JWT_ACCESS_SECRET, opts);
 }
 
-export function signRefreshToken(userId: string, sessionId: string, jti: string): string {
-  const opts: SignOptions = {
-    expiresIn: `${env.REFRESH_TOKEN_TTL_DAYS}d`,
-  };
+export function signRefreshToken(userId: string, sessionId: string, jti: string, expiresAt: Date): string {
   return jwt.sign(
-    { sub: userId, sid: sessionId, type: 'refresh', jti } satisfies RefreshTokenPayload,
+    { sub: userId, sid: sessionId, type: 'refresh', jti, exp: Math.floor(expiresAt.getTime() / 1000) },
     env.JWT_REFRESH_SECRET,
-    opts
+    { noTimestamp: true }
   );
 }
 
@@ -90,13 +87,13 @@ export function setAuthCookies(
 ) {
   res.cookie(ACCESS_COOKIE, accessToken, {
     ...baseCookie(),
-    maxAge: 15 * 60 * 1000,
+    maxAge: Math.max(0, ((jwt.decode(accessToken) as { exp: number }).exp * 1000) - Date.now()),
   });
 
   res.cookie(REFRESH_COOKIE, refreshToken, {
     ...baseCookie(),
     ...(rememberMe
-      ? { maxAge: env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000 }
+      ? { maxAge: Math.max(0, ((jwt.decode(refreshToken) as { exp: number }).exp * 1000) - Date.now()) }
       : {}),
   });
 }

@@ -2,6 +2,7 @@ import type { Server, Socket } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types/index.js';
 import { prisma } from '../config/database.js';
 import { ACCESS_COOKIE, verifyAccessToken } from '../utils/tokens.js';
+import jwt from 'jsonwebtoken';
 import { userService } from '../services/user.service.js';
 import { conversationService } from '../services/conversation.service.js';
 import { messageService } from '../services/message.service.js';
@@ -111,7 +112,10 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
       const userKey = CacheKeys.userAuth(payload.sub);
 
       let session = cache.get<{ id: string; userId: string; isRevoked: boolean; expiresAt: string | null } | null>(sessKey);
-      let user = cache.get<{ id: string; displayName: string; isActive: boolean; deletedAt: string | null } | null>(userKey);
+      let user = cache.get<{
+        id: string; displayName: string; username: string | null; email: string | null;
+        avatar: string | null; emailVerified: string | null; isActive: boolean; deletedAt: string | null;
+      } | null>(userKey);
 
       const tasks: Promise<void>[] = [];
       if (session === undefined) {
@@ -127,9 +131,9 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
       if (user === undefined) {
         tasks.push(
           prisma.user
-            .findUnique({ where: { id: payload.sub }, select: { id: true, displayName: true, isActive: true, deletedAt: true } })
+            .findUnique({ where: { id: payload.sub }, select: { id: true, displayName: true, username: true, email: true, avatar: true, emailVerified: true, isActive: true, deletedAt: true } })
             .then((r) => {
-              user = r ? { id: r.id, displayName: r.displayName, isActive: r.isActive, deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null } : null;
+              user = r ? { ...r, emailVerified: r.emailVerified?.toISOString() ?? null, deletedAt: r.deletedAt?.toISOString() ?? null } : null;
               cache.set(userKey, user, user ? 30_000 : 5_000);
             })
         );
@@ -139,6 +143,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
       if (!session || session.isRevoked || session.userId !== payload.sub) {
         return next(new Error('SESSION_REVOKED'));
       }
+      if (session.expiresAt && new Date(session.expiresAt) <= new Date()) return next(new Error('UNAUTHORIZED'));
       if (!user || !user.isActive || user.deletedAt) {
         return next(new Error('ACCOUNT_INACTIVE'));
       }
@@ -146,6 +151,19 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
       socket.data.userId = user.id;
       socket.data.displayName = user.displayName;
       socket.data.sessionId = payload.sid;
+      const exp = (jwt.decode(token) as { exp: number }).exp;
+      const expiryTimer = setTimeout(() => socket.disconnect(true), Math.max(0, exp * 1000 - Date.now()));
+      socket.once('disconnect', () => clearTimeout(expiryTimer));
+      socket.use(async (_packet, nextPacket) => {
+        try {
+          const current = await prisma.userSession.findUnique({ where: { id: payload.sid }, select: { isRevoked: true, expiresAt: true } });
+          if (!current || current.isRevoked || (current.expiresAt && current.expiresAt <= new Date())) {
+            socket.disconnect(true);
+            return;
+          }
+          nextPacket();
+        } catch { nextPacket(new Error('UNAUTHORIZED')); }
+      });
       next();
     } catch {
       next(new Error('UNAUTHORIZED'));
@@ -164,19 +182,18 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     }
     set.add(socket.id);
 
-    await userService.attachSocket(userId, socket.id).catch(() => null);
+    void userService.attachSocket(userId, socket.id).catch(() => null);
     if (firstConnection) {
       void emitPresenceRespectingPrivacy(userId, 'ONLINE');
     }
 
     // Automatically join all active conversation rooms for this user
-    const memberships = await prisma.conversationParticipant.findMany({
+    void prisma.conversationParticipant.findMany({
       where: { userId },
       select: { conversationId: true },
-    });
-    for (const m of memberships) {
-      await socket.join(`conversation:${m.conversationId}`);
-    }
+    }).then(async (memberships) => {
+      for (const m of memberships) await socket.join(`conversation:${m.conversationId}`);
+    }).catch(() => null);
 
     socket.on('presence:heartbeat', () => {
       void userService.heartbeat(userId);
@@ -386,6 +403,12 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     socket.on('message:view-once-opened', async (payload) => {
       try {
         await conversationService.assertMember(payload.conversationId, userId);
+        const message = await prisma.message.findFirst({
+          where: { id: payload.messageId, conversationId: payload.conversationId },
+          select: { metadata: true },
+        });
+        const openedBy = (message?.metadata as Record<string, unknown> | null)?.openedBy;
+        if (!Array.isArray(openedBy) || !openedBy.includes(userId)) return;
         const participants = await prisma.conversationParticipant.findMany({
           where: { conversationId: payload.conversationId },
           select: { userId: true },
@@ -740,8 +763,19 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
 
     // WebRTC peer signaling
     for (const evt of ['webrtc:offer', 'webrtc:answer', 'webrtc:ice-candidate'] as const) {
-      socket.on(evt, (payload: any) => {
-        if (!payload?.targetId) return;
+      socket.on(evt, async (payload: any) => {
+        if (!payload?.targetId || !payload?.callId) return;
+        const call = await prisma.call.findUnique({ where: { id: payload.callId } }).catch(() => null);
+        if (!call || ['ENDED', 'REJECTED', 'MISSED'].includes(call.status)) return;
+        if (!call.isGroup) {
+          if (!((call.callerId === userId && call.receiverId === payload.targetId) ||
+                (call.receiverId === userId && call.callerId === payload.targetId))) return;
+        } else {
+          const members = await prisma.callParticipant.count({ where: {
+            callId: call.id, userId: { in: [userId, payload.targetId] }, leftAt: null,
+          } });
+          if (members !== 2) return;
+        }
         emitToUser(payload.targetId, evt, { ...payload, fromId: userId });
       });
     }

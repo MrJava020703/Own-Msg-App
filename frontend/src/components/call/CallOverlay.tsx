@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CameraOff,
@@ -49,21 +49,39 @@ export function CallOverlay() {
   const peerRef = useRef<User | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const pendingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const restartTimerRef = useRef<number | null>(null);
+  const iceConfigRef = useRef<Promise<void> | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const attachLocal = useCallback((el: HTMLVideoElement | null) => {
+    localVideoRef.current = el;
+    if (el) { el.srcObject = localStreamRef.current; el.muted = true; }
+  }, []);
+  const attachRemote = useCallback((el: HTMLVideoElement | null) => {
+    remoteVideoRef.current = el;
+    if (el) { el.muted = true; el.srcObject = remoteStreamRef.current; }
+  }, []);
+  const attachAudio = useCallback((el: HTMLAudioElement | null) => {
+    remoteAudioRef.current = el;
+    if (el) {
+      el.srcObject = remoteStreamRef.current;
+      if (el.srcObject) void el.play().catch(() => setAudioBlocked(true));
+    }
+  }, []);
 
   useEffect(() => {
-    api<{ iceServers: RTCIceServer[] }>('/calls/config')
+    iceConfigRef.current = api<{ iceServers: RTCIceServer[] }>('/calls/config')
       .then((c) => {
         if (Array.isArray(c.iceServers) && c.iceServers.length > 0) {
           iceServersRef.current = c.iceServers;
         }
       })
-      .catch(() => null);
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -73,12 +91,15 @@ export function CallOverlay() {
   }, [phase]);
 
   const cleanup = () => {
+    if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = null;
     if (pcRef.current) {
       pcRef.current.close();
       pcRef.current = null;
     }
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
+    remoteStreamRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     if (remoteAudioRef.current) {
@@ -128,13 +149,15 @@ export function CallOverlay() {
   };
 
   const createPc = async (c: ActiveCall, targetPeerId: string, stream: MediaStream) => {
+    await iceConfigRef.current;
     const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
     pcRef.current = pc;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
     pc.ontrack = (ev) => {
-      const remoteStream = ev.streams?.[0];
-      if (!remoteStream) return;
+      const remoteStream = remoteStreamRef.current ?? new MediaStream();
+      if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) remoteStream.addTrack(ev.track);
+      remoteStreamRef.current = remoteStream;
       if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream;
       if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = remoteStream;
@@ -154,14 +177,38 @@ export function CallOverlay() {
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
+        if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+        setError(null);
         setPhase('CONNECTED');
-      } else if (pc.connectionState === 'failed') {
-        setError('Connection lost. Check your network or TURN configuration.');
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        setPhase('CONNECTING');
+        if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = window.setTimeout(() => {
+          if (pcRef.current !== pc || pc.connectionState === 'connected') return;
+          setError('Connection interrupted. Trying to reconnect.');
+          if (c.callerId !== me?.id || !socket.connected || pc.signalingState !== 'stable') return;
+          void (async () => {
+            try {
+              const offer = await pc.createOffer({ iceRestart: true });
+              await pc.setLocalDescription(offer);
+              socket.emit('webrtc:offer', { callId: c.id, targetId: targetPeerId, sdp: offer });
+            } catch { setError('Could not reconnect. Check your network and TURN configuration.'); }
+          })();
+        }, 3000);
       }
     };
 
-    await flushIce(pc);
     return pc;
+  };
+
+  const answerOffer = async (pc: RTCPeerConnection, c: ActiveCall, targetId: string, sdp: RTCSessionDescriptionInit) => {
+    if (pc.signalingState !== 'stable') return;
+    await pc.setRemoteDescription(sdp);
+    await flushIce(pc);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit('webrtc:answer', { callId: c.id, targetId, sdp: answer });
   };
 
   useEffect(() => {
@@ -179,17 +226,22 @@ export function CallOverlay() {
       setSeconds(0);
     };
 
-    const onOffer = (payload: { callId: string; fromId: string; sdp: RTCSessionDescriptionInit }) => {
+    const onOffer = async (payload: { callId: string; fromId: string; sdp: RTCSessionDescriptionInit }) => {
+      if (callRef.current?.id !== payload.callId || peerRef.current?.id !== payload.fromId) return;
+      if (pcRef.current && callRef.current.receiverId === me.id) {
+        try { await answerOffer(pcRef.current, callRef.current, payload.fromId, payload.sdp); }
+        catch { setError('Failed to establish connection.'); }
+        return;
+      }
       pendingOfferRef.current = payload.sdp;
     };
 
     const onAnswer = async (payload: { callId: string; sdp: RTCSessionDescriptionInit }) => {
       const pc = pcRef.current;
-      if (!pc) return;
+      if (!pc || callRef.current?.id !== payload.callId) return;
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
         await flushIce(pc);
-        setPhase('CONNECTED');
       } catch {
         setError('Failed to establish connection.');
       }
@@ -197,7 +249,8 @@ export function CallOverlay() {
 
     const onIce = async (payload: { callId: string; candidate: RTCIceCandidateInit }) => {
       const pc = pcRef.current;
-      if (!pc) {
+      if (callRef.current && callRef.current.id !== payload.callId) return;
+      if (!pc || !pc.remoteDescription) {
         pendingIceRef.current.push(payload.candidate);
         return;
       }
@@ -209,11 +262,14 @@ export function CallOverlay() {
     };
 
     const onAccepted = () => setPhase('CONNECTING');
-    const onRejected = () => {
+    const onRejected = (payload: { call?: ActiveCall }) => {
+      if (payload.call?.id !== callRef.current?.id) return;
       toast({ title: 'Call declined', tone: 'info' });
       cleanup();
     };
-    const onEnded = () => cleanup();
+    const onEnded = (payload: { call?: ActiveCall }) => {
+      if (payload.call?.id === callRef.current?.id) cleanup();
+    };
 
     socket.on('call:incoming', onIncoming);
     socket.on('call:accepted', onAccepted);
@@ -298,16 +354,14 @@ export function CallOverlay() {
       if (p?.id) {
         const pc = await createPc(c, p.id, stream);
         if (pendingOfferRef.current) {
-          await pc.setRemoteDescription(new RTCSessionDescription(pendingOfferRef.current));
-          await flushIce(pc);
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          socket.emit('webrtc:answer', { callId: c.id, targetId: p.id, sdp: answer });
-          setPhase('CONNECTED');
+          const offer = pendingOfferRef.current;
+          pendingOfferRef.current = null;
+          await answerOffer(pc, c, p.id, offer);
         }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to answer call.');
+      setPhase('RINGING');
     }
   };
 
@@ -390,7 +444,7 @@ export function CallOverlay() {
     >
       {isVideo && (
         <video
-          ref={remoteVideoRef}
+          ref={attachRemote}
           autoPlay
           playsInline
           className="absolute inset-0 w-full h-full object-cover opacity-90"
@@ -427,7 +481,7 @@ export function CallOverlay() {
       {/* Local PiP preview for video */}
       {isVideo && (
         <div className="absolute right-5 bottom-28 z-20 w-32 sm:w-44 aspect-video rounded-2xl overflow-hidden border border-white/20 bg-slate-900 shadow-2xl">
-          <video ref={localVideoRef} autoPlay muted playsInline className="w-full h-full object-cover" />
+          <video ref={attachLocal} autoPlay muted playsInline className="w-full h-full object-cover" />
           {cameraOff && (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-900/90 text-xs text-slate-300">
               Camera off
@@ -522,7 +576,7 @@ export function CallOverlay() {
         )}
       </div>
 
-      <audio ref={remoteAudioRef} autoPlay playsInline />
+      <audio ref={attachAudio} autoPlay />
     </div>
   );
 }

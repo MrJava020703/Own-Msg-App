@@ -219,6 +219,11 @@ export function Sidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            type="search"
+            name="relay-user-search"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             placeholder="Search people, @username or email..."
             aria-label="Search users"
             className="w-full rounded-xl bg-[var(--bg-input)] border border-[var(--border)] focus:border-blue-500 pl-9 pr-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] outline-none transition"
@@ -491,7 +496,7 @@ export function Sidebar({
 
       {/* Bottom Dock */}
       <div className="px-3 py-2.5 border-t border-[var(--border)] flex items-center justify-between gap-1 bg-[var(--bg-elevated)]/60">
-        <button onClick={onOpenSettings} className="flex items-center gap-2 min-w-0 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-hover)] text-left cursor-pointer flex-1">
+        <button onClick={() => { setQuery(''); onOpenSettings(); }} className="flex items-center gap-2 min-w-0 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-hover)] text-left cursor-pointer flex-1">
           <Avatar name={user?.displayName ?? 'Me'} src={user?.avatar} size="xs" status="ONLINE" showStatus />
           <span className="text-xs font-medium truncate">{user?.displayName}</span>
         </button>
@@ -501,7 +506,7 @@ export function Sidebar({
         <button onClick={onOpenCalls} title="Call History" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
           <Phone className="w-4 h-4" />
         </button>
-        <button onClick={onOpenSettings} title="Settings" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
+        <button onClick={() => { setQuery(''); onOpenSettings(); }} title="Settings" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
           <Settings className="w-4 h-4" />
         </button>
         <button onClick={onLogout} title="Log out" className="p-2 rounded-xl hover:bg-rose-500/15 text-[var(--text-secondary)] hover:text-rose-400 cursor-pointer">

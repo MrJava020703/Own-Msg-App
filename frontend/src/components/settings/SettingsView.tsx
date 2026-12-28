@@ -13,6 +13,7 @@ import {
 import { api, API_BASE, uploadFileWithProgress } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, Input } from '../common/UI';
+import { StoryPrivacySettings } from '../chat/StoryPrivacySettings';
 import type { AuthUser, FontSizePreference, LastSeenPrivacy, ThemePreference, UserSettings } from '../../types';
 
 type Tab = 'account' | 'privacy' | 'appearance' | 'notifications' | 'sessions';
@@ -326,6 +327,9 @@ export function SettingsView({
                   value={settings.typingIndicatorsEnabled}
                   onChange={(v) => updateSetting('privacy', { typingIndicatorsEnabled: v })}
                 />
+                <div className="py-3 border-b border-[var(--border)]">
+                  <StoryPrivacySettings onUpdated={setSettings} />
+                </div>
                 <div className="pt-4 flex items-center justify-between p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]">
                   <div>
                     <p className="text-sm font-medium flex items-center gap-1.5"><Lock className="w-4 h-4 text-blue-400" /> Chat Lock PIN</p>

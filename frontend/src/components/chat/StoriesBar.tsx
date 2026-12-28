@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Eye, Trash2, X, ChevronLeft, ChevronRight, ImagePlus, Type, Send } from 'lucide-react';
 import { api, resolveMediaUrl } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, Modal } from '../common/UI';
 import { StoryEditorModal } from './StoryEditorModal';
-import type { StoryGroup, StoryPrivacy } from '../../types';
+import { StoryPrivacySettings } from './StoryPrivacySettings';
+import type { StoryGroup, User } from '../../types';
 
 const BG_SWATCHES = [
   'linear-gradient(135deg,#0f766e,#2563eb)',
@@ -32,7 +33,8 @@ export function StoriesBar() {
   // Text story state
   const [content, setContent] = useState('');
   const [bg, setBg] = useState(BG_SWATCHES[0]);
-  const [privacy, setPrivacy] = useState<StoryPrivacy>('EVERYONE');
+  const [viewersOpen, setViewersOpen] = useState(false);
+  const [viewers, setViewers] = useState<{ viewer: User; viewedAt: string }[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadStories = async () => {
@@ -50,6 +52,19 @@ export function StoriesBar() {
   }, []);
 
   useEffect(() => {
+    const storyId = viewingGroup?.stories[viewingIdx]?.id;
+    if (!viewersOpen || !storyId) return;
+    let active = true;
+    const refresh = () => {
+      void api<{ viewer: User; viewedAt: string }[]>(`/stories/${storyId}/views`)
+        .then((rows) => { if (active) setViewers(rows); }).catch(() => null);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [viewersOpen, viewingGroup, viewingIdx]);
+
+  useEffect(() => {
     setMediaFailed(false);
     if (!viewingGroup) return;
     const activeStory = viewingGroup.stories[viewingIdx];
@@ -59,6 +74,7 @@ export function StoriesBar() {
     if (!activeStory.viewedByMe && activeStory.userId !== user?.id) {
       api(`/stories/${activeStory.id}/view`, { method: 'POST' }).catch(() => null);
     }
+    if (viewersOpen) return;
 
     const step = 100 / 50; // 5 seconds
     const timer = window.setInterval(() => {
@@ -75,7 +91,7 @@ export function StoriesBar() {
       });
     }, 100);
     return () => window.clearInterval(timer);
-  }, [viewingGroup, viewingIdx, user?.id]);
+  }, [viewingGroup, viewingIdx, user?.id, viewersOpen]);
 
   const handlePublishText = async () => {
     if (!content.trim()) return;
@@ -87,7 +103,6 @@ export function StoriesBar() {
           type: 'TEXT',
           content: content.trim(),
           backgroundColor: bg,
-          privacy,
         }),
       });
       toast({ title: 'Story published (24h)', tone: 'success' });
@@ -254,16 +269,7 @@ export function StoriesBar() {
               />
             ))}
           </div>
-          <select
-            value={privacy}
-            onChange={(e) => setPrivacy(e.target.value as StoryPrivacy)}
-            className="w-full rounded-xl bg-[var(--bg-input)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)] outline-none"
-          >
-            <option value="EVERYONE">Everyone</option>
-            <option value="CONTACTS">My contacts only</option>
-            <option value="SELECTED">Selected users</option>
-            <option value="EXCLUDE">Hide from selected users</option>
-          </select>
+          <StoryPrivacySettings />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setTextCreatorOpen(false)}>Cancel</Button>
             <Button onClick={handlePublishText} loading={submitting}>Publish</Button>
@@ -274,7 +280,7 @@ export function StoriesBar() {
       {/* Story Viewer */}
       {viewingGroup && currentStory && (
         <div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-md flex items-center justify-center p-3">
-          <div className="relative w-full max-w-md h-[min(88vh,740px)] rounded-3xl overflow-hidden bg-slate-950 border border-white/15 flex flex-col">
+          <div className="relative w-full max-w-[min(90vw,680px)] h-[min(92dvh,900px)] rounded-3xl overflow-hidden bg-slate-950 border border-white/15 flex flex-col">
             <div className="absolute top-3 inset-x-3 z-20 flex gap-1.5">
               {viewingGroup.stories.map((st, idx) => (
                 <div key={st.id} className="h-1 flex-1 bg-white/25 rounded-full overflow-hidden">
@@ -299,9 +305,14 @@ export function StoriesBar() {
               <div className="flex items-center gap-1.5">
                 {currentStory.userId === user?.id && (
                   <>
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/40 text-xs">
+                    <button aria-label="Story viewers" onClick={() => {
+                      setViewers(null);
+                      setViewersOpen(true);
+                      api<{ viewer: User; viewedAt: string }[]>(`/stories/${currentStory.id}/views`)
+                        .then(setViewers).catch(() => { setViewers([]); toast({ title: 'Could not load viewers', tone: 'error' }); });
+                    }} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/40 text-xs cursor-pointer">
                       <Eye className="w-3.5 h-3.5" /> {currentStory.viewCount ?? 0}
-                    </span>
+                    </button>
                     <button onClick={() => handleDelete(currentStory.id)} className="p-2 rounded-full bg-black/40 hover:bg-rose-600/80 cursor-pointer">
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -314,7 +325,7 @@ export function StoriesBar() {
             </div>
 
             <div
-              className="flex-1 flex items-center justify-center p-4 text-center"
+              className="flex-1 min-h-0 flex items-center justify-center p-2 text-center overflow-hidden"
               style={currentStory.type === 'TEXT' ? { background: currentStory.backgroundColor || BG_SWATCHES[0] } : undefined}
             >
               {currentStory.type === 'TEXT' ? (
@@ -325,13 +336,13 @@ export function StoriesBar() {
                   <p className="text-xs text-slate-400">This older story file was stored on temporary disk before persistent DB storage was enabled. Newly published stories stay visible for the full 24 hours.</p>
                 </div>
               ) : currentStory.type === 'VIDEO' ? (
-                <video src={resolveMediaUrl(currentStory.mediaUrl)} autoPlay playsInline controls onError={() => setMediaFailed(true)} className="max-h-full max-w-full rounded-xl" />
+                <StoryMedia key={currentStory.id} url={currentStory.mediaUrl} video onError={() => setMediaFailed(true)} />
               ) : (
-                <img src={resolveMediaUrl(currentStory.mediaUrl)} alt="Story" onError={() => setMediaFailed(true)} className="max-h-full max-w-full object-contain rounded-xl" />
+                <StoryMedia key={currentStory.id} url={currentStory.mediaUrl} onError={() => setMediaFailed(true)} />
               )}
             </div>
 
-            <div className="p-4 bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-2.5">
+            <div className="shrink-0 p-3 bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-2.5">
               {currentStory.type !== 'TEXT' && currentStory.content && (
                 <p className="text-sm text-white text-center">{currentStory.content}</p>
               )}
@@ -382,6 +393,41 @@ export function StoriesBar() {
           </div>
         </div>
       )}
+      <Modal open={viewersOpen} onClose={() => setViewersOpen(false)} title="Story viewers" maxWidth="max-w-sm">
+        <div className="space-y-3 max-h-[60dvh] overflow-y-auto">
+          {viewers === null ? <p>Loading viewers...</p> : viewers.length ? viewers.map(({ viewer, viewedAt }) => (
+            <div key={viewer.id} className="flex items-center gap-3">
+              <Avatar name={viewer.displayName} src={viewer.avatar} size="sm" />
+              <div><p className="font-medium">{viewer.displayName}</p>
+                <p className="text-xs text-[var(--text-muted)]">{viewer.username ? `@${viewer.username} · ` : ''}{new Date(viewedAt).toLocaleString()}</p>
+              </div>
+            </div>
+          )) : <p className="text-sm text-[var(--text-muted)]">Nobody has viewed this story yet.</p>}
+        </div>
+      </Modal>
     </>
   );
+}
+
+function StoryMedia({ url, video, onError }: { url?: string | null; video?: boolean; onError: () => void }) {
+  const [src, setSrc] = useState('');
+  const errorRef = useRef(onError);
+  errorRef.current = onError;
+  useEffect(() => {
+    if (!url) { errorRef.current(); return; }
+    const controller = new AbortController();
+    let objectUrl = '';
+    fetch(resolveMediaUrl(url), { credentials: 'include', signal: controller.signal })
+      .then((r) => { if (!r.ok) throw new Error('Media unavailable'); return r.blob(); })
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      }).catch(() => { if (!controller.signal.aborted) errorRef.current(); });
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [url]);
+  if (!src) return <span className="text-sm text-white">Loading media...</span>;
+  return video
+    ? <video src={src} autoPlay playsInline controls onError={onError} className="w-full h-full object-contain rounded-xl" />
+    : <img src={src} alt="Story" onError={onError} className="w-full h-full object-contain rounded-xl" />;
 }

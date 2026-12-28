@@ -26,6 +26,8 @@ export interface UserSettings {
   readReceiptsEnabled: boolean;
   typingIndicatorsEnabled: boolean;
   storyPrivacy: StoryPrivacy;
+  storyAllowedUserIds?: string[];
+  storyHiddenUserIds?: string[];
   theme: ThemePreference;
   chatWallpaper: string;
   fontSize: FontSizePreference;

@@ -102,8 +102,22 @@ export const messageService = {
       effectiveReceiverId = null;
     }
 
-    const message = await prisma.$transaction(async (tx) => {
-      const created = await tx.message.create({
+    const onceAttachments = (p.attachments ?? []).filter((a) => a.url.includes('/api/media/view-once/'));
+    if (p.metadata?.viewOnce || onceAttachments.length) {
+      const match = onceAttachments.length === 1 &&
+        /^\/api\/media\/view-once\/([0-9a-f-]{36})$/i.exec(onceAttachments[0].url);
+      const asset = match && await prisma.mediaAsset.findFirst({
+        where: { id: match[1], uploaderId: senderId, isViewOnce: true },
+        select: { mimeType: true },
+      });
+      if (!p.metadata?.viewOnce || p.attachments?.length !== 1 || !asset ||
+          !/^(image|video)\//.test(asset.mimeType)) {
+        throw new AppError(400, 'INVALID_VIEW_ONCE', 'Invalid View Once attachment.');
+      }
+    }
+
+    const [message] = await prisma.$transaction([
+      prisma.message.create({
         data: {
           conversationId: p.conversationId,
           senderId,
@@ -130,20 +144,16 @@ export const messageService = {
             : undefined,
         },
         include: messageInclude,
-      });
-
-      await tx.conversation.update({
+      }),
+      prisma.conversation.update({
         where: { id: p.conversationId },
         data: { updatedAt: new Date() },
-      });
-
-      await tx.conversationParticipant.update({
+      }),
+      prisma.conversationParticipant.update({
         where: { conversationId_userId: { conversationId: p.conversationId, userId: senderId } },
-        data: { lastReadAt: created.createdAt },
-      });
-
-      return created;
-    });
+        data: { lastReadAt: new Date() },
+      }),
+    ]);
 
     return message;
   },
@@ -409,6 +419,9 @@ export const messageService = {
     });
     if (!source || source.deletedAt) throw new AppError(404, 'NOT_FOUND', 'Message not found.');
     await conversationService.assertMember(source.conversationId, userId);
+    if ((source.metadata as Record<string, unknown> | null)?.viewOnce) {
+      throw new AppError(403, 'VIEW_ONCE_PROTECTED', 'View Once media cannot be forwarded.');
+    }
 
     return this.create(userId, {
       conversationId: targetConversationId,

@@ -19,7 +19,7 @@ import {
 import { uploadFileWithProgress, api } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { Button } from '../common/UI';
-import type { StoryPrivacy } from '../../types';
+import { StoryPrivacySettings } from './StoryPrivacySettings';
 
 const FILTERS = [
   { id: 'none', label: 'Normal', css: 'none' },
@@ -104,7 +104,6 @@ export function StoryEditorModal({
   const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right'>('center');
 
   const [caption, setCaption] = useState('');
-  const [privacy, setPrivacy] = useState<StoryPrivacy>('EVERYONE');
   const [publishing, setPublishing] = useState(false);
 
   // Video trim state
@@ -386,7 +385,6 @@ export function StoryEditorModal({
           type: isVideo ? 'VIDEO' : 'IMAGE',
           mediaUrl: uploaded.url,
           content: finalCaption || undefined,
-          privacy,
         }),
       });
       toast({ title: 'Story published!', description: 'Visible for 24 hours across all devices.', tone: 'success' });
@@ -606,16 +604,10 @@ export function StoryEditorModal({
             placeholder="Add a caption..."
             className="flex-1 rounded-xl bg-white/10 border border-white/15 px-3 py-1.5 text-xs outline-none"
           />
-          <select
-            value={privacy}
-            onChange={(e) => setPrivacy(e.target.value as StoryPrivacy)}
-            className="rounded-xl bg-slate-900 border border-white/15 px-2.5 py-1.5 text-xs outline-none"
-          >
-            <option value="EVERYONE">Everyone</option>
-            <option value="CONTACTS">Contacts</option>
-            <option value="SELECTED">Selected</option>
-            <option value="EXCLUDE">Hide some</option>
-          </select>
+          <details className="rounded-xl bg-slate-900 border border-white/15 p-2">
+            <summary className="text-xs cursor-pointer">Story privacy</summary>
+            <div className="max-h-48 overflow-y-auto"><StoryPrivacySettings /></div>
+          </details>
         </div>
 
         {/* Bottom Tool Selector */}

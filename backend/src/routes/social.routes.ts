@@ -4,7 +4,8 @@ import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler, ok } from '../utils/errors.js';
-import { getBlockedUserIds, getContactUserIds, sanitizeUsersForViewer } from '../services/privacy.service.js';
+import { sanitizeUsersForViewer } from '../services/privacy.service.js';
+import { assertStoryVisible, visibleStories } from '../services/story-privacy.service.js';
 import { notificationService } from '../services/notification.service.js';
 import { cache, CacheKeys } from '../utils/cache.js';
 
@@ -21,16 +22,15 @@ socialRouter.get(
   asyncHandler(async (req, res) => {
     const viewerId = req.authUser!.id;
     const now = new Date();
-    const [blockedIds, contactIds] = await Promise.all([
-      getBlockedUserIds(viewerId),
-      getContactUserIds(viewerId),
-    ]);
-
     const stories = await prisma.story.findMany({
       where: {
         deletedAt: null,
         expiresAt: { gt: now },
-        userId: { notIn: [...blockedIds] },
+        OR: [
+          { userId: viewerId },
+          { user: { contacts: { some: { contactUserId: viewerId } } } },
+          { user: { settings: { is: { storyPrivacy: 'SELECTED', storyAllowedUserIds: { has: viewerId } } } } },
+        ],
       },
       include: {
         user: {
@@ -52,15 +52,7 @@ socialRouter.get(
     });
 
     // Enforce story privacy settings server-side
-    const visible = stories.filter((s) => {
-      if (s.userId === viewerId) return true;
-      if (s.hiddenUserIds.includes(viewerId)) return false;
-      if (s.privacy === 'EVERYONE') return true;
-      if (s.privacy === 'CONTACTS') return contactIds.has(s.userId);
-      if (s.privacy === 'SELECTED') return s.allowedUserIds.includes(viewerId);
-      if (s.privacy === 'EXCLUDE') return !s.hiddenUserIds.includes(viewerId);
-      return false;
-    });
+    const visible = await visibleStories(stories, viewerId);
 
     const uniqueAuthors = Array.from(new Map(visible.map((s) => [s.user.id, s.user])).values());
     const sanitizedAuthors = await sanitizeUsersForViewer(uniqueAuthors, viewerId);
@@ -115,7 +107,7 @@ socialRouter.post(
         content: z.string().max(700).optional(),
         backgroundColor: z.string().max(40).optional(),
         textColor: z.string().max(40).optional(),
-        privacy: z.enum(['EVERYONE', 'CONTACTS', 'SELECTED', 'EXCLUDE']).default('EVERYONE'),
+        privacy: z.enum(['EVERYONE', 'CONTACTS', 'SELECTED', 'EXCLUDE']).default('CONTACTS'),
         allowedUserIds: z.array(z.string().uuid()).optional(),
         hiddenUserIds: z.array(z.string().uuid()).optional(),
       })
@@ -127,6 +119,16 @@ socialRouter.post(
     if ((input.type === 'IMAGE' || input.type === 'VIDEO') && !input.mediaUrl) {
       throw new AppError(400, 'MEDIA_REQUIRED', 'Upload media for this story.');
     }
+    if (input.type !== 'TEXT') {
+      const match = /^\/api\/media\/([0-9a-f-]{36})$/i.exec(input.mediaUrl ?? '');
+      const asset = match && await prisma.mediaAsset.findFirst({
+        where: { id: match[1], uploaderId: req.authUser!.id, purpose: 'stories', isViewOnce: false },
+        select: { mimeType: true },
+      });
+      if (!asset || !asset.mimeType.startsWith(input.type === 'IMAGE' ? 'image/' : 'video/')) {
+        throw new AppError(400, 'INVALID_STORY_MEDIA', 'Upload story media before publishing.');
+      }
+    }
 
     const story = await prisma.story.create({
       data: {
@@ -136,7 +138,7 @@ socialRouter.post(
         content: input.content?.trim(),
         backgroundColor: input.backgroundColor ?? 'linear-gradient(135deg,#0f766e,#2563eb)',
         textColor: input.textColor ?? '#ffffff',
-        privacy: input.privacy,
+        privacy: input.privacy === 'SELECTED' || input.privacy === 'EXCLUDE' ? input.privacy : 'CONTACTS',
         allowedUserIds: input.allowedUserIds ?? [],
         hiddenUserIds: input.hiddenUserIds ?? [],
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
@@ -152,7 +154,8 @@ socialRouter.post(
     const storyId = String(req.params.id);
     const viewerId = req.authUser!.id;
     const story = await prisma.story.findUnique({ where: { id: storyId } });
-    if (!story || story.deletedAt) throw new AppError(404, 'NOT_FOUND', 'Story not found.');
+    await assertStoryVisible(story, viewerId);
+    if (!story) throw new AppError(404, 'NOT_FOUND', 'Story not found.');
     if (story.userId !== viewerId) {
       await prisma.storyView.upsert({
         where: { storyId_viewerId: { storyId, viewerId } },
@@ -188,7 +191,8 @@ socialRouter.post(
     const storyId = String(req.params.id);
     const userId = req.authUser!.id;
     const story = await prisma.story.findUnique({ where: { id: storyId } });
-    if (!story || story.deletedAt) throw new AppError(404, 'NOT_FOUND', 'Story not found.');
+    await assertStoryVisible(story, userId);
+    if (!story) throw new AppError(404, 'NOT_FOUND', 'Story not found.');
 
     await prisma.storyReaction.upsert({
       where: { storyId_userId_emoji: { storyId, userId, emoji } },

@@ -722,7 +722,9 @@ api.patch(
         showLastSeen: z.enum(['EVERYONE', 'CONTACTS', 'NOBODY']).optional(),
         readReceiptsEnabled: z.boolean().optional(),
         typingIndicatorsEnabled: z.boolean().optional(),
-        storyPrivacy: z.enum(['EVERYONE', 'CONTACTS', 'SELECTED', 'EXCLUDE']).optional(),
+        storyPrivacy: z.enum(['CONTACTS', 'SELECTED', 'EXCLUDE']).optional(),
+        storyAllowedUserIds: z.array(z.string().uuid()).max(1000).optional(),
+        storyHiddenUserIds: z.array(z.string().uuid()).max(1000).optional(),
         autoLockMinutes: z.number().int().min(1).max(120).optional(),
       })
       .parse(req.body);

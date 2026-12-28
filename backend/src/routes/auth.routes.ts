@@ -76,7 +76,7 @@ authRouter.post(
   asyncHandler(async (req, res) => {
     const input = registerSchema.parse(req.body);
     const result = await authService.register(input, req);
-    setAuthCookies(res, result.accessToken, result.refreshToken, true);
+    setAuthCookies(res, result.accessToken, result.refreshToken, result.rememberMe);
     ok(res, { user: result.user }, 201);
   })
 );
@@ -100,7 +100,7 @@ authRouter.post(
       throw new AppError(401, 'NO_REFRESH_TOKEN', 'No active session found.');
     }
     const result = await authService.refresh(refreshToken, req);
-    setAuthCookies(res, result.accessToken, result.refreshToken, true);
+    setAuthCookies(res, result.accessToken, result.refreshToken, result.rememberMe);
     ok(res, { user: result.user });
   })
 );
@@ -119,6 +119,16 @@ authRouter.post(
         userId = payload.sub;
       } catch {
         // Ignore invalid cookie on logout
+      }
+    }
+    if (!sessionId) {
+      const accessToken = extractAccessToken(req);
+      if (accessToken) {
+        try {
+          const payload = verifyAccessToken(accessToken);
+          sessionId = payload.sid;
+          userId = payload.sub;
+        } catch { /* No valid session cookie remains. */ }
       }
     }
     await authService.logout(sessionId, userId, req);

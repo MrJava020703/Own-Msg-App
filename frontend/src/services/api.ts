@@ -18,11 +18,13 @@ let refreshPromise: Promise<boolean> | null = null;
 
 export async function tryRefresh(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_BASE}/api/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-    })
-      .then((r) => r.ok)
+    const refresh = () => fetch(`${API_BASE}/api/auth/refresh`, {
+      method: 'POST', credentials: 'include',
+    }).then((r) => r.ok);
+    // Cookie rotation is shared by every tab on this origin.
+    refreshPromise = (async () => navigator.locks
+      ? await navigator.locks.request('relay-session-refresh', refresh)
+      : await refresh())()
       .catch(() => false)
       .finally(() => {
         refreshPromise = null;
@@ -48,7 +50,8 @@ export async function api<T>(path: string, init?: RequestInit, retry = true): Pr
     json = null;
   }
 
-  if (res.status === 401 && retry && !path.startsWith('/auth/')) {
+  if (res.status === 401 && retry &&
+      (!path.startsWith('/auth/') || path === '/auth/me' || path.startsWith('/auth/sessions'))) {
     const refreshed = await tryRefresh();
     if (refreshed) {
       return api<T>(path, init, false);

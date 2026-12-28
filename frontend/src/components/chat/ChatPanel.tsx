@@ -17,6 +17,10 @@ import {
   Loader2,
   Square,
   Heart,
+  Camera,
+  Image,
+  FileText,
+  Eye,
 } from 'lucide-react';
 import { api, resolveMediaUrl, uploadFileWithProgress } from '../../services/api';
 import { socket } from '../../services/socket';
@@ -97,6 +101,10 @@ export function ChatPanel({
   const [gifReloadTick, setGifReloadTick] = useState(0);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [viewOnceNext, setViewOnceNext] = useState(false);
+  const [attachmentMenu, setAttachmentMenu] = useState(false);
+  const [oncePreview, setOncePreview] = useState<{ file: File; url: string } | null>(null);
+  const mobileFileRef = useRef<HTMLInputElement | null>(null);
+  const mobileOnceRef = useRef(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Message[]>([]);
@@ -364,10 +372,11 @@ export function ChatPanel({
     setPickerTab(null);
   };
 
-  const handleFileUpload = async (files: FileList | null) => {
+  const handleFileUpload = async (files: FileList | File[] | null, forceViewOnce = false) => {
     if (!files || !files.length) return;
+    let nextIsViewOnce = forceViewOnce || viewOnceNext;
     for (const file of Array.from(files).slice(0, 5)) {
-      const asViewOnce = viewOnceNext && (file.type.startsWith('image/') || file.type.startsWith('video/'));
+      const asViewOnce = nextIsViewOnce && (file.type.startsWith('image/') || file.type.startsWith('video/'));
       setUploadPct(0);
       try {
         const res = await uploadFileWithProgress(file, undefined, (p) => setUploadPct(p), { isViewOnce: asViewOnce });
@@ -392,13 +401,28 @@ export function ChatPanel({
             },
           ],
         });
-        if (asViewOnce) setViewOnceNext(false);
+        if (asViewOnce) { setViewOnceNext(false); nextIsViewOnce = false; }
       } catch (err) {
         toast({ title: 'Upload failed', description: err instanceof Error ? err.message : undefined, tone: 'error' });
       } finally {
         setUploadPct(null);
       }
     }
+  };
+
+  useEffect(() => () => { if (oncePreview) URL.revokeObjectURL(oncePreview.url); }, [oncePreview]);
+
+  const chooseMobileAttachment = (kind: 'gallery' | 'camera' | 'video' | 'document' | 'once') => {
+    const input = mobileFileRef.current;
+    if (!input) return;
+    mobileOnceRef.current = kind === 'once';
+    input.accept = kind === 'document' ? '.pdf,.doc,.docx,.xls,.xlsx,.zip,.txt'
+      : kind === 'video' ? 'video/*' : 'image/*,video/*';
+    if (kind === 'camera') input.setAttribute('capture', 'environment');
+    else input.removeAttribute('capture');
+    input.multiple = kind === 'gallery' || kind === 'document';
+    setAttachmentMenu(false);
+    input.click();
   };
 
   // Voice Note Recording
@@ -970,7 +994,10 @@ export function ChatPanel({
             <button type="button" onClick={() => setPickerTab((p) => (p ? null : 'emoji'))} className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0">
               <Smile className="w-5 h-5" />
             </button>
-            <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach file" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0">
+            <button type="button" onClick={() => {
+              if (window.matchMedia('(max-width: 767px)').matches) setAttachmentMenu(true);
+              else fileInputRef.current?.click();
+            }} title="Attach file" className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0">
               <Paperclip className="w-5 h-5" />
             </button>
             <button
@@ -985,6 +1012,21 @@ export function ChatPanel({
             >
               1
             </button>
+            <input
+              ref={mobileFileRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files;
+                if (files?.length && mobileOnceRef.current) {
+                  const file = files[0];
+                  if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
+                    setOncePreview({ file, url: URL.createObjectURL(file) });
+                  }
+                } else if (files?.length) void handleFileUpload(files);
+                e.target.value = '';
+              }}
+            />
             <input
               ref={fileInputRef}
               type="file"
@@ -1023,6 +1065,33 @@ export function ChatPanel({
           </form>
         )}
       </div>
+
+      <Modal open={attachmentMenu} onClose={() => setAttachmentMenu(false)} title="Attach" maxWidth="max-w-xs">
+        <div className="grid grid-cols-2 gap-2">
+          {([
+            ['gallery', 'Gallery / Photos', Image], ['camera', 'Camera', Camera],
+            ['video', 'Video', Video], ['document', 'Documents', FileText], ['once', 'View Once', Eye],
+          ] as const).map(([kind, label, Icon]) => (
+            <button key={kind} type="button" onClick={() => chooseMobileAttachment(kind)}
+              className="flex items-center gap-2 rounded-xl border border-[var(--border)] p-3 text-sm">
+              <Icon className="w-4 h-4 text-blue-400" /> {label}
+            </button>
+          ))}
+        </div>
+      </Modal>
+      <Modal open={Boolean(oncePreview)} onClose={() => setOncePreview(null)} title="View Once preview" maxWidth="max-w-sm">
+        {oncePreview && <div className="space-y-3">
+          {oncePreview.file.type.startsWith('video/')
+            ? <video src={oncePreview.url} controls playsInline className="max-h-[55dvh] w-full object-contain" />
+            : <img src={oncePreview.url} alt="View Once preview" className="max-h-[55dvh] w-full object-contain" />}
+          <p className="text-xs text-[var(--text-muted)]">① View Once</p>
+          <Button onClick={() => {
+            const file = oncePreview.file;
+            setOncePreview(null);
+            void handleFileUpload([file], true);
+          }}>Send</Button>
+        </div>}
+      </Modal>
 
       {/* Bulk Delete Confirmation */}
       <Modal

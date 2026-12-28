@@ -268,7 +268,9 @@ model UserSettings {
   showLastSeen            LastSeenPrivacy    @default(EVERYONE)
   readReceiptsEnabled     Boolean            @default(true)
   typingIndicatorsEnabled Boolean            @default(true)
-  storyPrivacy            StoryPrivacy       @default(EVERYONE)
+  storyPrivacy            StoryPrivacy       @default(CONTACTS)
+  storyAllowedUserIds     String[]           @default([])
+  storyHiddenUserIds      String[]           @default([])
   theme                   ThemePreference    @default(DARK)
   chatWallpaper           String             @default("default") @db.VarChar(80)
   fontSize                FontSizePreference @default(MEDIUM)
@@ -296,6 +298,7 @@ model UserSession {
   ipAddress        String?   @db.VarChar(64)
   deviceName       String?   @db.VarChar(120)
   isRevoked        Boolean   @default(false)
+  rememberMe       Boolean   @default(true)
   expiresAt        DateTime?
   createdAt        DateTime  @default(now())
   lastActiveAt     DateTime  @updatedAt
@@ -645,7 +648,7 @@ model Story {
   content         String?      @db.VarChar(700)
   backgroundColor String?      @db.VarChar(40)
   textColor       String?      @db.VarChar(40)
-  privacy         StoryPrivacy @default(EVERYONE)
+  privacy         StoryPrivacy @default(CONTACTS)
   allowedUserIds  String[]     @default([])
   hiddenUserIds   String[]     @default([])
   expiresAt       DateTime
