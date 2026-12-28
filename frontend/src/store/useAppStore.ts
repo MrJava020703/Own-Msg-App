@@ -3,6 +3,18 @@ import type { AuthUser, CallRecord, Conversation, NotificationItem, ThemePrefere
 
 const CACHE_USER_KEY = 'relay-cache-user';
 const CACHE_CONVS_KEY = 'relay-cache-convs';
+const AUTH_CHANNEL_NAME = 'relay-auth-sync';
+
+export const authBroadcast =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(AUTH_CHANNEL_NAME) : null;
+
+export function notifyAuthChange(type: 'login' | 'logout') {
+  try {
+    authBroadcast?.postMessage({ type, ts: Date.now() });
+  } catch {
+    // ignore
+  }
+}
 
 function readCachedUser(): AuthUser | null {
   try {
@@ -123,6 +135,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (user?.settings?.fontSize) {
       document.documentElement.dataset.fontSize = user.settings.fontSize;
+      localStorage.setItem('relay-font-size', user.settings.fontSize);
     }
   },
   setAuthChecked: (authChecked) => set({ authChecked }),

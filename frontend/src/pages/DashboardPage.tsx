@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PhoneIncoming, PhoneMissed, PhoneOutgoing } from 'lucide-react';
-import { api, ApiError } from '../services/api';
+import { api, ApiError, tryRefresh } from '../services/api';
 import { socket } from '../services/socket';
-import { useAppStore } from '../store/useAppStore';
+import { notifyAuthChange, useAppStore } from '../store/useAppStore';
 import { Sidebar, type SidebarTab } from '../components/chat/Sidebar';
-import { StoriesBar } from '../components/chat/StoriesBar';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { RightPanel } from '../components/chat/RightPanel';
 import { CreateGroupModal, ForwardModal, LockPinModal } from '../components/chat/Modals';
 import { CallOverlay } from '../components/call/CallOverlay';
 import { MusicPlayer } from '../components/music/MusicPlayer';
 import { SettingsView } from '../components/settings/SettingsView';
-import { Modal, formatDuration } from '../components/common/UI';
+import { Avatar, Modal, formatDuration } from '../components/common/UI';
 import type { AuthUser, CallRecord, Conversation, Message, NotificationItem, User } from '../types';
 
 function mergeSorted(existing: Message[], incoming: Message[]): Message[] {
@@ -23,6 +22,8 @@ function mergeSorted(existing: Message[], incoming: Message[]): Message[] {
     (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   );
 }
+
+const seenNotifIds = new Set<string>();
 
 export function DashboardPage() {
   const nav = useNavigate();
@@ -44,7 +45,6 @@ export function DashboardPage() {
   } = useAppStore();
 
   const [tab, setTab] = useState<SidebarTab>('all');
-  // If we already have cached conversations from localStorage, render immediately without skeletons!
   const [loadingChats, setLoadingChats] = useState(() => useAppStore.getState().conversations.length === 0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -69,6 +69,22 @@ export function DashboardPage() {
   activeIdRef.current = activeConversationId;
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
+
+  // CRITICAL FIX: Push/pop browser history state on mobile navigation
+  // so pressing the hardware/browser Back button returns to the chat list instead of leaving /app or logging out!
+  useEffect(() => {
+    const onPopState = () => {
+      if (infoOpen) {
+        setInfoOpen(false);
+      } else if (settingsOpen) {
+        setSettingsOpen(false);
+      } else if (mobileView === 'chat') {
+        setMobileView('list');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [infoOpen, settingsOpen, mobileView]);
 
   const loadConversations = useCallback(
     async (filterTab: SidebarTab = tab) => {
@@ -96,9 +112,11 @@ export function DashboardPage() {
     async (conv: Conversation) => {
       setActiveConversationId(conv.id);
       setMobileView('chat');
+      setInfoOpen(false);
       setMessages([]);
       setNextCursor(null);
       setTypingLabel(null);
+      window.history.pushState({ relayView: 'chat', convId: conv.id }, '');
       if (socket.connected) {
         socket.emit('conversation:join', { conversationId: conv.id }, () => {});
       }
@@ -108,7 +126,6 @@ export function DashboardPage() {
         );
         setMessages(page.messages);
         setNextCursor(page.nextCursor);
-        // Zero unread badge locally & mark read on server
         setConversations((prev) =>
           prev.map((c) => (c.id === conv.id ? { ...c, unreadCount: 0 } : c))
         );
@@ -126,16 +143,30 @@ export function DashboardPage() {
     [setActiveConversationId, setConversations, toast]
   );
 
+  const openConversationById = useCallback(
+    async (id: string) => {
+      const existing = conversations.find((c) => c.id === id);
+      if (existing) {
+        await openConversation(existing);
+        return;
+      }
+      const list = await loadConversations('all');
+      const found = list.find((c) => c.id === id);
+      if (found) await openConversation(found);
+    },
+    [conversations, loadConversations, openConversation]
+  );
+
   const loadCalls = useCallback(async () => {
     try {
       const data = await api<CallRecord[]>('/calls');
       setCallHistory(data);
     } catch {
-      // ignore background error
+      // ignore
     }
   }, [setCallHistory]);
 
-  // Fast single-round-trip bootstrap on initial load / refresh
+  // Single fast bootstrap request on load/refresh
   useEffect(() => {
     if (params.get('googleLinked') === '1') {
       toast({ title: 'Google account linked!', tone: 'success' });
@@ -166,7 +197,6 @@ export function DashboardPage() {
       .finally(() => setLoadingChats(false));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Refresh list on tab change (skip initial 'all' since /bootstrap already loaded it!)
   const firstTabRender = useRef(true);
   useEffect(() => {
     if (firstTabRender.current) {
@@ -177,17 +207,25 @@ export function DashboardPage() {
       setConversations([]);
       return;
     }
-    if (tab === 'contacts' || tab === 'calls') return;
+    if (tab === 'contacts' || tab === 'calls' || tab === 'communities') return;
     void loadConversations(tab);
   }, [tab, lockedUnlocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Real-time Socket.IO connection & listeners
+  // Real-time Socket.IO connection with proactive token refresh on auth error
   useEffect(() => {
     if (!user) return;
 
     const heartbeat = window.setInterval(() => {
       if (socket.connected) socket.emit('presence:heartbeat');
     }, 30_000);
+
+    const onConnectError = (err: Error) => {
+      if (err.message === 'UNAUTHORIZED') {
+        void tryRefresh().then((ok) => {
+          if (ok && !socket.connected) socket.connect();
+        });
+      }
+    };
 
     const onNewMessage = (m: Message) => {
       setConversations((prev) => {
@@ -216,7 +254,7 @@ export function DashboardPage() {
         socket.emit('message:read', { conversationId: m.conversationId }, () => {});
       } else {
         socket.emit('message:delivered', { messageId: m.id }, () => {});
-        if (Notification.permission === 'granted' && user.settings?.notifyMessages !== false) {
+        if ('Notification' in window && Notification.permission === 'granted' && user.settings?.notifyMessages !== false) {
           new Notification(m.sender.displayName, { body: m.content || `Sent a ${m.type.toLowerCase()}` });
         }
       }
@@ -246,6 +284,18 @@ export function DashboardPage() {
       } else if (p.message) {
         setMessages((prev) => prev.map((x) => (x.id === p.messageId ? p.message! : x)));
       }
+    };
+
+    const onViewOnceOpened = (p: { messageId: string; conversationId: string; userId: string }) => {
+      if (p.conversationId !== activeIdRef.current) return;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== p.messageId) return m;
+          const prevOpened = Array.isArray(m.metadata?.openedBy) ? (m.metadata!.openedBy as string[]) : [];
+          if (prevOpened.includes(p.userId)) return m;
+          return { ...m, metadata: { ...(m.metadata ?? {}), viewOnce: true, openedBy: [...prevOpened, p.userId] } };
+        })
+      );
     };
 
     const onDelivered = (p: { messageId: string; conversationId: string; userId: string; deliveredAt: string }) => {
@@ -306,20 +356,23 @@ export function DashboardPage() {
     };
 
     const onNotification = (n: NotificationItem) => {
+      if (seenNotifIds.has(n.id)) return;
+      seenNotifIds.add(n.id);
+      if (seenNotifIds.size > 200) seenNotifIds.clear();
       pushNotification({ ...n, isRead: false });
       toast({ title: n.title, description: n.body, tone: 'info' });
     };
 
-    const onCallHistoryUpdated = () => {
-      void loadCalls();
-    };
+    const onCallHistoryUpdated = () => void loadCalls();
 
+    socket.on('connect_error', onConnectError);
     socket.on('message:new', onNewMessage);
     socket.on('message:sent', onMessageSent);
     socket.on('message:updated', onMessageUpdated);
     socket.on('message:reaction', onMessageUpdated);
     socket.on('message:pinned', onMessageUpdated);
     socket.on('message:deleted', onMessageDeleted);
+    socket.on('message:view-once-opened', onViewOnceOpened);
     socket.on('message:delivered', onDelivered);
     socket.on('message:read', onRead);
     socket.on('typing:start', onTypingStart);
@@ -334,12 +387,14 @@ export function DashboardPage() {
 
     return () => {
       window.clearInterval(heartbeat);
+      socket.off('connect_error', onConnectError);
       socket.off('message:new', onNewMessage);
       socket.off('message:sent', onMessageSent);
       socket.off('message:updated', onMessageUpdated);
       socket.off('message:reaction', onMessageUpdated);
       socket.off('message:pinned', onMessageUpdated);
       socket.off('message:deleted', onMessageDeleted);
+      socket.off('message:view-once-opened', onViewOnceOpened);
       socket.off('message:delivered', onDelivered);
       socket.off('message:read', onRead);
       socket.off('typing:start', onTypingStart);
@@ -384,6 +439,7 @@ export function DashboardPage() {
   const handleLogout = async () => {
     socket.disconnect();
     await api('/auth/logout', { method: 'POST' }).catch(() => null);
+    notifyAuthChange('logout');
     setUser(null);
     setConversations([]);
     setActiveConversationId(null);
@@ -440,8 +496,8 @@ export function DashboardPage() {
 
   return (
     <div className="h-[100dvh] w-full flex overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      {/* Sidebar */}
-      <div className={`${mobileView === 'chat' ? 'hidden md:block' : 'block'} w-full md:w-[330px] shrink-0 h-full`}>
+      {/* Sidebar (contains Stories ABOVE conversations — outside chat interface) */}
+      <div className={`${mobileView === 'chat' ? 'hidden md:block' : 'block'} w-full md:w-[340px] shrink-0 h-full`}>
         <Sidebar
           conversations={conversations}
           loading={loadingChats}
@@ -449,17 +505,30 @@ export function DashboardPage() {
           tab={tab}
           onTabChange={setTab}
           onSelectConversation={openConversation}
+          onOpenConversationId={(id) => void openConversationById(id)}
           onStartPrivateChat={handleStartPrivateChat}
           onOpenNewGroup={() => setGroupModalOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            window.history.pushState({ relayView: 'settings' }, '');
+            setSettingsOpen(true);
+          }}
           onOpenNotifications={() => void handleOpenNotifications()}
           onOpenCalls={handleOpenCalls}
           onCallBackRecord={handleCallBackRecord}
+          onConversationChanged={() => {
+            void loadConversations(tab);
+            if (activeConversationId) {
+              // If active conversation was deleted, reset cleanly
+              api(`/conversations/${activeConversationId}`).catch(() => {
+                setActiveConversationId(null);
+                setMessages([]);
+                setMobileView('list');
+              });
+            }
+          }}
           onLogout={handleLogout}
           lockedUnlocked={lockedUnlocked}
-          onRequestUnlock={() =>
-            setLockModal({ open: true, mode: user?.hasChatLockPin ? 'unlock' : 'set' })
-          }
+          onRequestUnlock={() => setLockModal({ open: true, mode: user?.hasChatLockPin ? 'unlock' : 'set' })}
           onRelock={async () => {
             await api('/chat-lock/relock', { method: 'POST' });
             setLockedUnlocked(false);
@@ -469,10 +538,9 @@ export function DashboardPage() {
         />
       </div>
 
-      {/* Main Column: Stories + Active Chat */}
+      {/* Clean Full-Screen Chat Area (NO Stories bar inside chat!) */}
       <div className={`${mobileView === 'list' ? 'hidden md:flex' : 'flex'} flex-1 flex-col min-w-0 h-full`}>
-        <StoriesBar />
-        <div className="flex-1 flex min-h-0">
+        <div className="flex-1 flex min-h-0 relative">
           <ChatPanel
             conversation={activeConversation}
             messages={messages}
@@ -481,7 +549,17 @@ export function DashboardPage() {
             typingLabel={typingLabel}
             onLoadMore={handleLoadMore}
             onBackMobile={() => setMobileView('list')}
-            onToggleInfo={() => setInfoOpen((v) => !v)}
+            onToggleInfo={() => {
+              if (!infoOpen) window.history.pushState({ relayView: 'profile' }, '');
+              setInfoOpen((v) => !v);
+            }}
+            onOpenUserProfile={async (uid) => {
+              if (uid === user?.id) {
+                setSettingsOpen(true);
+                return;
+              }
+              setInfoOpen(true);
+            }}
             onMessageChange={(m) => {
               setMessages((prev) => mergeSorted(prev, [m]));
               setConversations((prev) =>
@@ -489,11 +567,17 @@ export function DashboardPage() {
               );
             }}
             onMessageRemoved={(id) => setMessages((prev) => prev.filter((x) => x.id !== id))}
+            onMessagesBulkRemoved={(ids) => {
+              const s = new Set(ids);
+              setMessages((prev) => prev.filter((x) => !s.has(x.id)));
+            }}
             onOpenForward={(id) => setForwardMessageId(id)}
             onStartCall={handleStartCall}
           />
+
+          {/* Full-screen Profile / Group Info overlay on Mobile, side drawer on Desktop */}
           {infoOpen && activeConversation && (
-            <div className="hidden lg:block h-full">
+            <div className="fixed inset-0 z-50 lg:static lg:z-auto h-full">
               <RightPanel
                 conversation={activeConversation}
                 onClose={() => setInfoOpen(false)}
@@ -503,6 +587,8 @@ export function DashboardPage() {
                   setActiveConversationId(null);
                   setMessages([]);
                   setInfoOpen(false);
+                  setMobileView('list');
+                  void loadConversations(tab);
                 }}
               />
             </div>
@@ -552,11 +638,22 @@ export function DashboardPage() {
             <p className="text-sm text-[var(--text-muted)] text-center py-8">You're all caught up.</p>
           ) : (
             notifications.map((n) => (
-              <div key={n.id} className="p-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)]">
-                <p className="text-sm font-medium">{n.title}</p>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5">{n.body}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1">{new Date(n.createdAt).toLocaleString()}</p>
-              </div>
+              <button
+                key={n.id}
+                type="button"
+                onClick={() => {
+                  setNotificationsOpen(false);
+                  if (n.data?.conversationId) void openConversationById(String(n.data.conversationId));
+                }}
+                className="w-full flex items-start gap-3 p-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-left cursor-pointer transition"
+              >
+                <Avatar name={String(n.data?.senderName || n.title)} src={n.data?.senderAvatar} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium truncate">{n.title}</p>
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">{n.body}</p>
+                  <p className="text-[10px] text-[var(--text-muted)] mt-1">{new Date(n.createdAt).toLocaleString()}</p>
+                </div>
+              </button>
             ))
           )}
         </div>

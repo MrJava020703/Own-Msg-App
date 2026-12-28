@@ -2,27 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
+import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 
-// Ensure upload directories exist
+// Ensure local upload directories exist (used only when STORAGE_DRIVER=local or serving legacy files)
 const subdirs = ['images', 'videos', 'audio', 'voice', 'documents', 'stickers', 'avatars', 'stories', 'music'];
 for (const dir of subdirs) {
   fs.mkdirSync(path.join(env.UPLOAD_PATH, dir), { recursive: true });
 }
 
-const ALLOWED_MIME_TYPES: Record<string, { ext: string; folder: string; category: 'IMAGE' | 'VIDEO' | 'AUDIO' | 'VOICE' | 'FILE' }> = {
-  // Images
+const ALLOWED_MIME_TYPES: Record<
+  string,
+  { ext: string; folder: string; category: 'IMAGE' | 'VIDEO' | 'AUDIO' | 'VOICE' | 'FILE' }
+> = {
   'image/jpeg': { ext: '.jpg', folder: 'images', category: 'IMAGE' },
   'image/jpg': { ext: '.jpg', folder: 'images', category: 'IMAGE' },
   'image/png': { ext: '.png', folder: 'images', category: 'IMAGE' },
   'image/webp': { ext: '.webp', folder: 'images', category: 'IMAGE' },
   'image/gif': { ext: '.gif', folder: 'images', category: 'IMAGE' },
-  // Videos
   'video/mp4': { ext: '.mp4', folder: 'videos', category: 'VIDEO' },
   'video/webm': { ext: '.webm', folder: 'videos', category: 'VIDEO' },
   'video/quicktime': { ext: '.mov', folder: 'videos', category: 'VIDEO' },
-  // Audio / Voice
   'audio/mpeg': { ext: '.mp3', folder: 'audio', category: 'AUDIO' },
   'audio/mp3': { ext: '.mp3', folder: 'audio', category: 'AUDIO' },
   'audio/wav': { ext: '.wav', folder: 'audio', category: 'AUDIO' },
@@ -31,7 +32,6 @@ const ALLOWED_MIME_TYPES: Record<string, { ext: string; folder: string; category
   'audio/mp4': { ext: '.m4a', folder: 'audio', category: 'AUDIO' },
   'audio/x-m4a': { ext: '.m4a', folder: 'audio', category: 'AUDIO' },
   'audio/aac': { ext: '.aac', folder: 'audio', category: 'AUDIO' },
-  // Documents
   'application/pdf': { ext: '.pdf', folder: 'documents', category: 'FILE' },
   'application/msword': { ext: '.doc', folder: 'documents', category: 'FILE' },
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': { ext: '.docx', folder: 'documents', category: 'FILE' },
@@ -53,16 +53,18 @@ export function sanitizeFileName(name: string): string {
     .slice(0, 120);
 }
 
-const storage = multer.diskStorage({
+const diskStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     const info = classifyMime(file.mimetype);
     if (!info) {
       return cb(new AppError(400, 'UNSUPPORTED_FILE', `Unsupported file type: ${file.mimetype}`), '');
     }
     const requestedFolder = typeof req.query.purpose === 'string' ? req.query.purpose : '';
-    const allowedFolders = ['avatars', 'stories', 'stickers', 'music', 'voice'];
+    const allowedFolders = ['avatars', 'stories', 'stickers', 'music', 'voice', 'communities'];
     const folder = allowedFolders.includes(requestedFolder) ? requestedFolder : info.folder;
-    cb(null, path.join(env.UPLOAD_PATH, folder));
+    const target = path.join(env.UPLOAD_PATH, folder);
+    fs.mkdirSync(target, { recursive: true });
+    cb(null, target);
   },
   filename: (_req, file, cb) => {
     const info = classifyMime(file.mimetype);
@@ -71,21 +73,75 @@ const storage = multer.diskStorage({
   },
 });
 
+const fileFilter: multer.Options['fileFilter'] = (_req, file, cb) => {
+  if (!classifyMime(file.mimetype)) {
+    return cb(new AppError(400, 'UNSUPPORTED_FILE', `File type not allowed: ${file.mimetype}`));
+  }
+  cb(null, true);
+};
+
+// Always use memory storage when STORAGE_DRIVER=db so files persist permanently in Neon PostgreSQL!
 export const uploadMiddleware = multer({
-  storage,
+  storage: env.STORAGE_DRIVER === 'db' ? multer.memoryStorage() : diskStorage,
   limits: {
-    fileSize: env.MAX_UPLOAD_SIZE_BYTES,
+    fileSize: Math.min(env.MAX_UPLOAD_SIZE_BYTES, env.STORAGE_DRIVER === 'db' ? 20 * 1024 * 1024 : env.MAX_UPLOAD_SIZE_BYTES),
     files: 5,
   },
-  fileFilter: (_req, file, cb) => {
-    if (!classifyMime(file.mimetype)) {
-      return cb(new AppError(400, 'UNSUPPORTED_FILE', `File type not allowed: ${file.mimetype}`));
-    }
-    cb(null, true);
-  },
+  fileFilter,
 });
 
 export function publicUploadUrl(filePath: string): string {
   const rel = path.relative(env.UPLOAD_PATH, filePath).split(path.sep).join('/');
   return `/uploads/${rel}`;
+}
+
+export async function persistUploadedFile(
+  uploaderId: string,
+  file: Express.Multer.File,
+  opts: { purpose?: string; isViewOnce?: boolean; expiresAt?: Date | null } = {}
+) {
+  const info = classifyMime(file.mimetype);
+  const safeName = sanitizeFileName(file.originalname);
+  const purpose = (opts.purpose || 'general').slice(0, 40);
+
+  if (env.STORAGE_DRIVER === 'db' || opts.isViewOnce) {
+    const rawBuf = file.buffer ?? (file.path ? fs.readFileSync(file.path) : Buffer.alloc(0));
+    const dataBytes = new Uint8Array(rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength)) as Uint8Array<ArrayBuffer>;
+    if (file.path && opts.isViewOnce) {
+      fs.unlink(file.path, () => null);
+    }
+    const asset = await prisma.mediaAsset.create({
+      data: {
+        uploaderId,
+        fileName: safeName,
+        mimeType: file.mimetype.split(';')[0].trim(),
+        fileSize: dataBytes.byteLength,
+        purpose,
+        data: dataBytes,
+        isViewOnce: Boolean(opts.isViewOnce),
+        expiresAt: opts.expiresAt ?? null,
+      },
+      select: { id: true, fileName: true, mimeType: true, fileSize: true, isViewOnce: true },
+    });
+
+    return {
+      assetId: asset.id,
+      url: asset.isViewOnce ? `/api/media/view-once/${asset.id}` : `/api/media/${asset.id}`,
+      fileName: asset.fileName,
+      mimeType: asset.mimeType,
+      fileSize: asset.fileSize,
+      category: info?.category ?? 'FILE',
+      isViewOnce: asset.isViewOnce,
+    };
+  }
+
+  return {
+    assetId: null,
+    url: publicUploadUrl(file.path),
+    fileName: safeName,
+    mimeType: file.mimetype,
+    fileSize: file.size,
+    category: info?.category ?? 'FILE',
+    isViewOnce: false,
+  };
 }

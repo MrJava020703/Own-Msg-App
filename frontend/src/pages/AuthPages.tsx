@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Check, X, Eye, EyeOff, MailCheck, Users, ShieldCheck, Upload } from 'lucide-react';
 import { api, API_BASE, resolveMediaUrl, uploadFileWithProgress } from '../services/api';
-import { useAppStore } from '../store/useAppStore';
+import { notifyAuthChange, useAppStore } from '../store/useAppStore';
 import { Avatar, BrandLogo, Button, Input } from '../components/common/UI';
 import type { AuthUser } from '../types';
 
@@ -115,6 +115,7 @@ export function LoginPage() {
         body: JSON.stringify({ identifier, password, rememberMe }),
       });
       setUser(data.user);
+      notifyAuthChange('login');
       toast({ title: `Welcome back, ${data.user.displayName}`, tone: 'success' });
       const next = params.get('next');
       nav(next && next.startsWith('/') ? next : '/app');
@@ -289,6 +290,7 @@ export function RegisterPage() {
         }),
       });
       setUser(data.user);
+      notifyAuthChange('login');
       toast({
         title: 'Account created!',
         description: 'Check your email (or backend console in dev) to verify your address.',

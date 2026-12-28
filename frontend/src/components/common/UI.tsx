@@ -59,6 +59,12 @@ export function Avatar({
   showStatus?: boolean;
   className?: string;
 }) {
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
   const sizes = {
     xs: 'w-7 h-7 text-[11px]',
     sm: 'w-9 h-9 text-xs',
@@ -80,13 +86,17 @@ export function Avatar({
     .map((p) => p[0]?.toUpperCase())
     .join('');
 
+  const showImg = Boolean(src) && !imgFailed;
+
   return (
     <div className={`relative shrink-0 ${sizes[size]} ${className}`}>
-      {src ? (
+      {showImg ? (
         <img
           src={resolveMediaUrl(src)}
           alt={name}
-          className="w-full h-full rounded-full object-cover border border-[var(--border)]"
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full rounded-full object-cover border border-[var(--border)] bg-[var(--bg-hover)]"
         />
       ) : (
         <div

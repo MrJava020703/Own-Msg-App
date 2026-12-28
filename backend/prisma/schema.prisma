@@ -121,9 +121,12 @@ enum CallStatus {
 enum NotificationType {
   MESSAGE
   GROUP_MESSAGE
+  MENTION
   CALL_INCOMING
   CALL_MISSED
   GROUP_INVITE
+  COMMUNITY_INVITE
+  COMMUNITY_UPDATE
   STORY_REPLY
   REACTION
   GROUP_UPDATE
@@ -202,6 +205,10 @@ model User {
   auditLogs            AuditLog[]
   customStickers       Sticker[]
   favoriteStickers     FavoriteSticker[]
+  mediaAssets          MediaAsset[]
+  createdCommunities   Community[]             @relation("communityCreator")
+  communityMemberships CommunityMember[]
+  communityInvitations CommunityInvitation[]
 
   @@index([displayName])
   @@index([username])
@@ -376,11 +383,13 @@ model Group {
   isPublic          Boolean   @default(false)
   requireApproval   Boolean   @default(false)
   onlyAdminsMessage Boolean   @default(false)
+  communityId       String?
   createdById       String
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   deletedAt         DateTime?
 
+  community    Community?        @relation(fields: [communityId], references: [id], onDelete: SetNull)
   createdBy    User              @relation("groupCreator", fields: [createdById], references: [id])
   conversation Conversation?
   members      GroupMember[]
@@ -390,6 +399,7 @@ model Group {
 
   @@index([name])
   @@index([isPublic])
+  @@index([communityId])
   @@index([createdById])
 }
 
@@ -883,4 +893,88 @@ model AuditLog {
 
   @@index([userId, createdAt])
   @@index([action])
+}
+
+// ============================================
+// PERSISTENT MEDIA STORAGE & VIEW ONCE
+// ============================================
+
+model MediaAsset {
+  id          String    @id @default(uuid())
+  uploaderId  String
+  fileName    String    @db.VarChar(180)
+  mimeType    String    @db.VarChar(120)
+  fileSize    Int
+  purpose     String    @default("general") @db.VarChar(40)
+  data        Bytes
+  isViewOnce  Boolean   @default(false)
+  viewedByIds String[]  @default([])
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  uploader User @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([uploaderId])
+  @@index([expiresAt])
+}
+
+// ============================================
+// COMMUNITIES
+// ============================================
+
+model Community {
+  id              String    @id @default(uuid())
+  name            String    @db.VarChar(100)
+  description     String    @default("") @db.VarChar(600)
+  avatar          String?
+  category        String    @default("General") @db.VarChar(60)
+  isPublic        Boolean   @default(true)
+  requireApproval Boolean   @default(false)
+  createdById     String
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  createdBy   User                  @relation("communityCreator", fields: [createdById], references: [id])
+  members     CommunityMember[]
+  groups      Group[]
+  invitations CommunityInvitation[]
+
+  @@index([name])
+  @@index([category])
+  @@index([isPublic])
+}
+
+model CommunityMember {
+  id          String            @id @default(uuid())
+  communityId String
+  userId      String
+  role        MemberRole        @default(MEMBER)
+  status      GroupMemberStatus @default(ACTIVE)
+  joinedAt    DateTime          @default(now())
+
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([communityId, userId])
+  @@index([communityId, status])
+  @@index([userId])
+}
+
+model CommunityInvitation {
+  id          String    @id @default(uuid())
+  communityId String
+  token       String    @unique @db.VarChar(128)
+  createdById String
+  expiresAt   DateTime?
+  maxUses     Int?
+  useCount    Int       @default(0)
+  isRevoked   Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdById], references: [id])
+
+  @@index([communityId])
+  @@index([token])
 }

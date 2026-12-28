@@ -217,13 +217,37 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
           select: { userId: true, isMuted: true },
         });
 
+        // Parse structured mentions from message metadata
+        const meta = (message.metadata ?? {}) as { mentions?: { userId?: string; isEveryone?: boolean }[] };
+        const mentionIds = new Set<string>();
+        let mentionEveryone = false;
+        if (Array.isArray(meta.mentions)) {
+          for (const m of meta.mentions) {
+            if (m?.isEveryone) mentionEveryone = true;
+            else if (typeof m?.userId === 'string') mentionIds.add(m.userId);
+          }
+        }
+
         for (const p of participants) {
           if (p.userId === userId) {
             emitToUser(p.userId, 'message:sent', message);
           } else {
             emitToUser(p.userId, 'message:new', message);
-            // Persist notification for offline users
-            if (!activeSockets.has(p.userId) && !p.isMuted) {
+            const isMentioned = mentionEveryone || mentionIds.has(p.userId);
+            if (isMentioned && !p.isMuted) {
+              void notificationService.create({
+                userId: p.userId,
+                type: 'MENTION',
+                title: `${message.sender.displayName} mentioned ${mentionEveryone ? 'everyone' : 'you'}`,
+                body: message.content.slice(0, 140),
+                data: {
+                  conversationId: message.conversationId,
+                  messageId: message.id,
+                  senderAvatar: message.sender.avatar,
+                  senderName: message.sender.displayName,
+                },
+              });
+            } else if (!activeSockets.has(p.userId) && !p.isMuted) {
               void notificationService.create({
                 userId: p.userId,
                 type: message.receiverId ? 'MESSAGE' : 'GROUP_MESSAGE',
@@ -232,7 +256,12 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
                   message.type === 'TEXT'
                     ? message.content.slice(0, 140)
                     : `Sent a ${message.type.toLowerCase()}`,
-                data: { conversationId: message.conversationId, messageId: message.id },
+                data: {
+                  conversationId: message.conversationId,
+                  messageId: message.id,
+                  senderAvatar: message.sender.avatar,
+                  senderName: message.sender.displayName,
+                },
               });
             }
           }
@@ -319,6 +348,57 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
         ok(ack, result);
       } catch (err) {
         fail(ack, err);
+      }
+    });
+
+    socket.on('message:bulk-delete', async (payload, ack) => {
+      try {
+        const scope = payload.scope ?? 'ME';
+        const result = await messageService.bulkRemove(payload.messageIds, userId, scope);
+        if (scope === 'ME') {
+          for (const id of result.removedIds) {
+            for (const cid of result.conversationIds) {
+              emitToUser(userId, 'message:deleted', { messageId: id, conversationId: cid, scope: 'ME' });
+            }
+          }
+        } else {
+          for (const m of result.updated) {
+            const participants = await prisma.conversationParticipant.findMany({
+              where: { conversationId: m.conversationId },
+              select: { userId: true },
+            });
+            for (const p of participants) {
+              emitToUser(p.userId, 'message:deleted', {
+                messageId: m.id,
+                conversationId: m.conversationId,
+                scope: 'EVERYONE',
+                message: m,
+              });
+            }
+          }
+        }
+        ok(ack, { count: result.count, removedIds: result.removedIds });
+      } catch (err) {
+        fail(ack, err);
+      }
+    });
+
+    socket.on('message:view-once-opened', async (payload) => {
+      try {
+        await conversationService.assertMember(payload.conversationId, userId);
+        const participants = await prisma.conversationParticipant.findMany({
+          where: { conversationId: payload.conversationId },
+          select: { userId: true },
+        });
+        for (const p of participants) {
+          emitToUser(p.userId, 'message:view-once-opened', {
+            messageId: payload.messageId,
+            conversationId: payload.conversationId,
+            userId,
+          });
+        }
+      } catch {
+        // ignore
       }
     });
 

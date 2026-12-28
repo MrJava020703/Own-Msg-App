@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
   Ban,
   Check,
   Copy,
@@ -192,10 +193,15 @@ export function RightPanel({
   };
 
   return (
-    <aside className="w-80 shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg-panel)] flex flex-col overflow-hidden">
+    <aside className="w-full lg:w-80 shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg-panel)] flex flex-col overflow-hidden">
       <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)]">
-        <h3 className="text-sm font-semibold">{isGroup ? 'Group Details' : 'Contact Info'}</h3>
-        <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
+        <div className="flex items-center gap-2">
+          <button onClick={onClose} className="lg:hidden p-1.5 -ml-1 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer" aria-label="Back">
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h3 className="text-sm font-semibold">{isGroup ? 'Group Details' : 'Contact Info'}</h3>
+        </div>
+        <button onClick={onClose} className="hidden lg:inline-flex p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
           <X className="w-4 h-4" />
         </button>
       </div>

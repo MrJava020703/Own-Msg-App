@@ -165,10 +165,18 @@ export const conversationService = {
       orderBy: { updatedAt: 'desc' },
     });
 
-    // Exclude locked chats from normal list unless explicitly requested
-    const filtered = opts.onlyLocked
+    // Exclude locked chats from normal list unless explicitly requested,
+    // and hide conversations cleared by the user that have no newer messages
+    const filtered = (opts.onlyLocked
       ? conversations.filter((c) => lockedIds.has(c.id))
-      : conversations.filter((c) => !lockedIds.has(c.id));
+      : conversations.filter((c) => !lockedIds.has(c.id))
+    ).filter((c) => {
+      if (opts.onlyArchived || opts.onlyLocked) return true;
+      const me = c.participants.find((p) => p.userId === userId);
+      if (!me?.clearedAt) return true;
+      const latest = c.messages?.[0];
+      return Boolean(latest && new Date(latest.createdAt) > new Date(me.clearedAt));
+    });
 
     if (filtered.length === 0) return [];
 
@@ -300,9 +308,9 @@ export const conversationService = {
     await this.assertMember(conversationId, userId);
     await prisma.conversationParticipant.update({
       where: { conversationId_userId: { conversationId, userId } },
-      data: { clearedAt: new Date() },
+      data: { clearedAt: new Date(), isArchived: false, isPinned: false },
     });
-    return { cleared: true };
+    return { cleared: true, conversationId };
   },
 
   async getSharedMedia(conversationId: string, userId: string, kind: 'media' | 'files' | 'music' | 'all' = 'all') {

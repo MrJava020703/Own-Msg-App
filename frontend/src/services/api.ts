@@ -16,7 +16,7 @@ export class ApiError extends Error {
 
 let refreshPromise: Promise<boolean> | null = null;
 
-async function tryRefresh(): Promise<boolean> {
+export async function tryRefresh(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = fetch(`${API_BASE}/api/auth/refresh`, {
       method: 'POST',
@@ -68,18 +68,24 @@ export async function api<T>(path: string, init?: RequestInit, retry = true): Pr
 
 export function uploadFileWithProgress(
   file: File,
-  purpose?: 'avatars' | 'stories' | 'stickers' | 'music' | 'voice',
-  onProgress?: (pct: number) => void
+  purpose?: 'avatars' | 'stories' | 'stickers' | 'music' | 'voice' | 'communities',
+  onProgress?: (pct: number) => void,
+  opts?: { isViewOnce?: boolean }
 ): Promise<{
+  assetId?: string | null;
   url: string;
   fileName: string;
   mimeType: string;
   fileSize: number;
   category: 'IMAGE' | 'VIDEO' | 'AUDIO' | 'VOICE' | 'FILE';
+  isViewOnce?: boolean;
 }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    const query = purpose ? `?purpose=${encodeURIComponent(purpose)}` : '';
+    const qs = new URLSearchParams();
+    if (purpose) qs.set('purpose', purpose);
+    if (opts?.isViewOnce) qs.set('viewOnce', 'true');
+    const query = qs.toString() ? `?${qs.toString()}` : '';
     xhr.open('POST', `${API_BASE}/api/uploads${query}`);
     xhr.withCredentials = true;
 

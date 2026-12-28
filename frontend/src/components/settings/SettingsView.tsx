@@ -100,7 +100,10 @@ export function SettingsView({
     setSettings(updated);
     setUser({ ...user, settings: updated });
     if (patch.theme) setTheme(patch.theme as ThemePreference);
-    if (patch.fontSize) document.documentElement.dataset.fontSize = patch.fontSize;
+    if (patch.fontSize) {
+      document.documentElement.dataset.fontSize = patch.fontSize;
+      localStorage.setItem('relay-font-size', patch.fontSize);
+    }
     toast({ title: 'Preference saved', tone: 'success' });
   };
 

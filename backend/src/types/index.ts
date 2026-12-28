@@ -40,6 +40,7 @@ export type FullMessage = Omit<Message, 'createdAt' | 'updatedAt' | 'editedAt' |
     senderId: string;
     sender: { id: string; displayName: string };
     deletedAt: Date | string | null;
+    attachments?: { url: string; fileName: string; mimeType: string }[];
   } | null;
   attachments: FullAttachment[];
   reactions: { id: string; userId: string; emoji: string }[];
@@ -71,6 +72,8 @@ export interface ClientToServerEvents {
   'message:read': (p: { conversationId: string }, a?: Ack<true>) => void;
   'message:edit': (p: { messageId: string; content: string }, a: Ack<FullMessage>) => void;
   'message:delete': (p: { messageId: string; scope?: 'ME' | 'EVERYONE' }, a: Ack<{ id: string; scope: 'ME' | 'EVERYONE'; message?: FullMessage }>) => void;
+  'message:bulk-delete': (p: { messageIds: string[]; scope?: 'ME' | 'EVERYONE' }, a: Ack<{ count: number; removedIds: string[] }>) => void;
+  'message:view-once-opened': (p: { messageId: string; conversationId: string }) => void;
   'message:react': (p: { messageId: string; emoji: string }, a: Ack<FullMessage>) => void;
   'message:pin': (p: { messageId: string; pinned: boolean }, a: Ack<FullMessage>) => void;
   'typing:start': (p: { conversationId: string; state?: 'TYPING' | 'RECORDING' }) => void;
@@ -93,6 +96,8 @@ export interface ServerToClientEvents {
   'message:sent': (m: FullMessage) => void;
   'message:updated': (m: FullMessage) => void;
   'message:deleted': (p: { messageId: string; conversationId: string; scope: 'ME' | 'EVERYONE'; message?: FullMessage }) => void;
+  'message:view-once-opened': (p: { messageId: string; conversationId: string; userId: string }) => void;
+  'conversation:deleted': (p: { conversationId: string }) => void;
   'message:reaction': (m: FullMessage) => void;
   'message:pinned': (m: FullMessage) => void;
   'message:delivered': (p: { messageId: string; conversationId: string; userId: string; deliveredAt: Date }) => void;

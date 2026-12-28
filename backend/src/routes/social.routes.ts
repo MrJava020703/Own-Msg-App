@@ -202,7 +202,7 @@ socialRouter.post(
         type: 'REACTION',
         title: `${req.authUser!.displayName} reacted to your story`,
         body: emoji,
-        data: { storyId },
+        data: { storyId, senderAvatar: req.authUser!.avatar, senderName: req.authUser!.displayName },
       });
     }
     ok(res, { ok: true });

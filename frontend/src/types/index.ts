@@ -102,6 +102,7 @@ export interface Message {
     senderId: string;
     sender: { id: string; displayName: string };
     deletedAt?: string | null;
+    attachments?: { url: string; fileName: string; mimeType: string }[];
   } | null;
   forwardedFromId?: string | null;
   isPinned?: boolean;
@@ -257,4 +258,40 @@ export interface NotificationItem {
   data?: Record<string, any> | null;
   isRead: boolean;
   createdAt: string;
+}
+
+export interface MentionData {
+  userId?: string;
+  username: string;
+  displayName: string;
+  isEveryone?: boolean;
+}
+
+export interface CommunitySummary {
+  id: string;
+  name: string;
+  description: string;
+  avatar?: string | null;
+  category: string;
+  isPublic: boolean;
+  requireApproval: boolean;
+  createdById: string;
+  createdAt: string;
+  memberCount: number;
+  groupCount: number;
+  myRole: MemberRole | null;
+  myStatus: 'ACTIVE' | 'PENDING' | 'REMOVED' | null;
+}
+
+export interface CommunityDetail extends Omit<CommunitySummary, 'memberCount' | 'groupCount'> {
+  members: {
+    id: string;
+    userId: string;
+    role: MemberRole;
+    status: 'ACTIVE' | 'PENDING' | 'REMOVED';
+    joinedAt: string;
+    user: User;
+  }[];
+  groups: (GroupSummary & { conversation?: { id: string } | null })[];
+  invitations: { id: string; token: string; url: string; useCount: number; expiresAt?: string | null }[];
 }

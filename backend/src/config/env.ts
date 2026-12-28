@@ -37,7 +37,7 @@ const schema = z.object({
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default('Relay <no-reply@relay.local>'),
 
-  STORAGE_DRIVER: z.enum(['local', 's3', 'cloudinary']).default('local'),
+  STORAGE_DRIVER: z.enum(['db', 'local', 's3', 'cloudinary']).default('db'),
   UPLOAD_DIR: z.string().default('uploads'),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().int().min(1).max(200).default(50),
 

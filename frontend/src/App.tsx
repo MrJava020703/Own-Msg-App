@@ -2,7 +2,7 @@ import React, { Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { api, ApiError } from './services/api';
-import { useAppStore } from './store/useAppStore';
+import { authBroadcast, useAppStore } from './store/useAppStore';
 import { ToastContainer } from './components/common/UI';
 import type { AuthUser } from './types';
 
@@ -33,10 +33,38 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
+  const user = useAppStore((s) => s.user);
+  const authChecked = useAppStore((s) => s.authChecked);
+  if (!authChecked) return <PageLoader />;
+  if (user) return <Navigate to="/app" replace />;
+  return <>{children}</>;
+}
+
 export function App() {
   const location = useLocation();
   const setUser = useAppStore((s) => s.setUser);
   const setAuthChecked = useAppStore((s) => s.setAuthChecked);
+  const setConversations = useAppStore((s) => s.setConversations);
+  const setActiveConversationId = useAppStore((s) => s.setActiveConversationId);
+
+  // Sync login/logout cleanly across multiple browser tabs
+  useEffect(() => {
+    if (!authBroadcast) return;
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data?.type === 'logout') {
+        setUser(null);
+        setConversations([]);
+        setActiveConversationId(null);
+      } else if (ev.data?.type === 'login') {
+        api<{ user: AuthUser }>('/auth/me')
+          .then((data) => setUser(data.user))
+          .catch(() => null);
+      }
+    };
+    authBroadcast.addEventListener('message', onMsg);
+    return () => authBroadcast?.removeEventListener('message', onMsg);
+  }, [setUser, setConversations, setActiveConversationId]);
 
   useEffect(() => {
     // When entering /app, DashboardPage runs the single fast /api/bootstrap call
@@ -60,8 +88,8 @@ export function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/login" element={<GuestOnlyRoute><LoginPage /></GuestOnlyRoute>} />
+          <Route path="/register" element={<GuestOnlyRoute><RegisterPage /></GuestOnlyRoute>} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />

@@ -4,11 +4,13 @@ import { prisma } from '../config/database.js';
 import { assertConversationUnlockedForUser, requireAuth, searchRateLimiter, uploadRateLimiter } from '../middleware/auth.js';
 import { authRouter } from './auth.routes.js';
 import { socialRouter } from './social.routes.js';
+import { mediaRouter } from './media.routes.js';
+import { communityRouter } from './community.routes.js';
 import { userService } from '../services/user.service.js';
 import { conversationService } from '../services/conversation.service.js';
 import { messageService } from '../services/message.service.js';
 import { groupService } from '../services/group.service.js';
-import { classifyMime, publicUploadUrl, sanitizeFileName, uploadMiddleware } from '../services/storage.service.js';
+import { persistUploadedFile, uploadMiddleware } from '../services/storage.service.js';
 import { hashSecret, verifySecret } from '../utils/crypto.js';
 import { clearAuthCookies, clearLockCookie, isLockUnlocked, setLockCookie, signLockToken } from '../utils/tokens.js';
 import { AppError, asyncHandler, ok } from '../utils/errors.js';
@@ -29,8 +31,14 @@ api.get(
   })
 );
 
+// Persistent media serving (View Once route enforces auth inside mediaRouter!)
+api.use('/media', mediaRouter);
+
 // Mount auth routes
 api.use('/auth', authRouter);
+
+// Communities (public invite preview handled inside communityRouter before auth)
+api.use('/communities', communityRouter);
 
 // Everything below requires authentication
 api.use(requireAuth);
@@ -512,6 +520,19 @@ api.patch(
   })
 );
 
+api.post(
+  '/messages/bulk-delete',
+  asyncHandler(async (req, res) => {
+    const input = z
+      .object({
+        messageIds: z.array(z.string().uuid()).min(1).max(100),
+        scope: z.enum(['ME', 'EVERYONE']).default('ME'),
+      })
+      .parse(req.body);
+    ok(res, await messageService.bulkRemove(input.messageIds, req.authUser!.id, input.scope));
+  })
+);
+
 api.delete(
   '/messages/:id',
   asyncHandler(async (req, res) => {
@@ -554,18 +575,14 @@ api.post(
   uploadMiddleware.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw new AppError(400, 'NO_FILE', 'No file uploaded.');
-    const info = classifyMime(req.file.mimetype);
-    ok(
-      res,
-      {
-        url: publicUploadUrl(req.file.path),
-        fileName: sanitizeFileName(req.file.originalname),
-        mimeType: req.file.mimetype,
-        fileSize: req.file.size,
-        category: info?.category ?? 'FILE',
-      },
-      201
-    );
+    const purpose = typeof req.query.purpose === 'string' ? req.query.purpose : 'general';
+    const isViewOnce = req.query.viewOnce === 'true' || req.query.viewOnce === '1';
+    const saved = await persistUploadedFile(req.authUser!.id, req.file, {
+      purpose,
+      isViewOnce,
+      expiresAt: purpose === 'stories' ? new Date(Date.now() + 26 * 60 * 60 * 1000) : null,
+    });
+    ok(res, saved, 201);
   })
 );
 

@@ -33,6 +33,10 @@ export const messageInclude = {
       senderId: true,
       deletedAt: true,
       sender: { select: { id: true, displayName: true } },
+      attachments: {
+        select: { url: true, fileName: true, mimeType: true },
+        take: 1,
+      },
     },
   },
   attachments: true,
@@ -227,6 +231,60 @@ export const messageService = {
       include: messageInclude,
     });
     return { id: messageId, conversationId: msg.conversationId, scope: 'EVERYONE' as const, message: updated };
+  },
+
+  async bulkRemove(messageIds: string[], userId: string, scope: 'ME' | 'EVERYONE' = 'ME') {
+    const uniqueIds = Array.from(new Set(messageIds)).slice(0, 100);
+    if (!uniqueIds.length) return { count: 0, conversationIds: [] as string[], updated: [] as any[], removedIds: [] as string[] };
+
+    const msgs = await prisma.message.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true, conversationId: true, senderId: true, deletedAt: true },
+    });
+    if (!msgs.length) return { count: 0, conversationIds: [] as string[], updated: [] as any[], removedIds: [] as string[] };
+
+    const convIds = Array.from(new Set(msgs.map((m) => m.conversationId)));
+    const memberships = await Promise.all(
+      convIds.map((cid) => conversationService.assertMember(cid, userId).then((m) => [cid, m] as const))
+    );
+    const roleMap = new Map(memberships.map(([cid, m]) => [cid, m.role]));
+
+    if (scope === 'ME') {
+      await prisma.$transaction(
+        msgs.map((m) =>
+          prisma.messageDeletion.upsert({
+            where: { messageId_userId: { messageId: m.id, userId } },
+            create: { messageId: m.id, userId },
+            update: {},
+          })
+        )
+      );
+      return { count: msgs.length, conversationIds: convIds, updated: [] as any[], removedIds: msgs.map((m) => m.id) };
+    }
+
+    const deletable = msgs.filter((m) => {
+      const role = roleMap.get(m.conversationId);
+      return m.senderId === userId || role === 'ADMIN' || role === 'OWNER';
+    });
+    if (!deletable.length) {
+      throw new AppError(403, 'FORBIDDEN', 'You can only delete your own messages for everyone.');
+    }
+
+    const now = new Date();
+    await prisma.message.updateMany({
+      where: { id: { in: deletable.map((m) => m.id) } },
+      data: { deletedAt: now, content: '', isPinned: false },
+    });
+    const updated = await prisma.message.findMany({
+      where: { id: { in: deletable.map((m) => m.id) } },
+      include: messageInclude,
+    });
+    return {
+      count: deletable.length,
+      conversationIds: convIds,
+      updated,
+      removedIds: deletable.map((m) => m.id),
+    };
   },
 
   async togglePin(messageId: string, userId: string, pinned: boolean) {
