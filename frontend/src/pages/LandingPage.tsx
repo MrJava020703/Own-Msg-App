@@ -91,7 +91,7 @@ export function LandingPage() {
             className="lg:col-span-6 space-y-6"
           >
             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-[var(--accent-soft)] text-blue-400 border border-blue-500/20">
-              <ShieldCheck className="w-3.5 h-3.5" /> Private by design · Real-time WebSockets & WebRTC
+              <ShieldCheck className="w-3.5 h-3.5" /> Messaging Web App
             </span>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight leading-[1.08]">
               Conversations that feel{' '}

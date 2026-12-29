@@ -291,7 +291,7 @@ export const MessageBubble = React.memo(function MessageBubble({
 
   // Touch handlers: swipe right to reply + long-press for reactions/actions
   const onTouchStart = (e: React.TouchEvent) => {
-    if (selectionMode || m.deletedAt) return;
+    if (selectionMode) return;
     const t = e.touches[0];
     const timer = window.setTimeout(() => {
       if (!touchStartRef.current.moved) {
@@ -303,7 +303,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   };
 
   const onTouchMove = (e: React.TouchEvent) => {
-    if (selectionMode || m.deletedAt) return;
+    if (selectionMode) return;
     const t = e.touches[0];
     const dx = t.clientX - touchStartRef.current.x;
     const dy = Math.abs(t.clientY - touchStartRef.current.y);
@@ -314,7 +314,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         touchStartRef.current.timer = null;
       }
     }
-    if (dx > 12 && dy < 40) {
+    if (!m.deletedAt && dx > 12 && dy < 40) {
       setSwipeX(Math.min(72, dx));
     }
   };
@@ -516,12 +516,12 @@ export const MessageBubble = React.memo(function MessageBubble({
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.14 }}
         onContextMenu={(e) => {
-          if (m.deletedAt) return;
           e.preventDefault();
           setSheetOpen(true);
         }}
         onClick={() => {
           if (selectionMode && !m.deletedAt) onToggleSelect?.(m.id);
+          else if (m.deletedAt) setSheetOpen(true);
         }}
         className={`group relative flex items-start gap-2 my-1.5 rounded-2xl transition-colors ${
           highlighted ? 'bg-blue-500/20 ring-2 ring-blue-400/70 px-1 py-0.5' : selected ? 'bg-blue-500/15 px-1 py-0.5' : ''
@@ -691,7 +691,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             className="w-full max-w-sm rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden"
           >
             {/* Quick Emoji Reaction Bar */}
-            <div className="flex items-center justify-between gap-1 px-3 py-3 border-b border-[var(--border)] overflow-x-auto no-scrollbar">
+            {!m.deletedAt && <div className="flex items-center justify-between gap-1 px-3 py-3 border-b border-[var(--border)] overflow-x-auto no-scrollbar">
               {QUICK_EMOJIS.map((emoji) => (
                 <button
                   key={emoji}
@@ -704,9 +704,10 @@ export const MessageBubble = React.memo(function MessageBubble({
                   {emoji}
                 </button>
               ))}
-            </div>
+            </div>}
 
             <div className="p-2 grid grid-cols-1 gap-0.5 text-sm">
+              {!m.deletedAt && <>
               <button onClick={() => { onReply(m); setSheetOpen(false); }} className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl hover:bg-[var(--bg-hover)] cursor-pointer text-left">
                 <Reply className="w-4 h-4 text-blue-400" /> Reply
               </button>
@@ -731,10 +732,11 @@ export const MessageBubble = React.memo(function MessageBubble({
                   <CheckSquare className="w-4 h-4 text-cyan-400" /> Select multiple
                 </button>
               )}
+              </>}
               <button onClick={() => { onDelete(m, 'ME'); setSheetOpen(false); }} className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl hover:bg-rose-500/10 text-rose-400 cursor-pointer text-left">
-                <Trash2 className="w-4 h-4" /> Delete for me
+                <Trash2 className="w-4 h-4" /> {m.deletedAt ? 'Remove deleted message' : 'Delete for me'}
               </button>
-              {mine && (
+              {mine && !m.deletedAt && (
                 <button onClick={() => { onDelete(m, 'EVERYONE'); setSheetOpen(false); }} className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl hover:bg-rose-500/15 text-rose-400 font-medium cursor-pointer text-left">
                   <Trash2 className="w-4 h-4" /> Delete for everyone
                 </button>

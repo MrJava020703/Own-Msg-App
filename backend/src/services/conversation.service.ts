@@ -165,6 +165,18 @@ export const conversationService = {
       orderBy: { updatedAt: 'desc' },
     });
 
+    const peerIds = Array.from(new Set(conversations
+      .filter((conv) => conv.type === 'PRIVATE')
+      .flatMap((conv) => (conv.participants ?? []).map((p: any) => p.userId).filter((id: string) => id !== userId))));
+    const blockRows = peerIds.length
+      ? await prisma.blockedUser.findMany({
+          where: { OR: [{ blockerId: userId, blockedId: { in: peerIds } }, { blockedId: userId, blockerId: { in: peerIds } }] },
+          select: { blockerId: true, blockedId: true },
+        })
+      : [];
+    const blockedByMe = new Set(blockRows.filter((row) => row.blockerId === userId).map((row) => row.blockedId));
+    const blockedEitherWay = new Set(blockRows.map((row) => row.blockerId === userId ? row.blockedId : row.blockerId));
+
     // Exclude locked chats from normal list unless explicitly requested,
     // and hide conversations cleared by the user that have no newer messages
     const filtered = (opts.onlyLocked
@@ -222,6 +234,7 @@ export const conversationService = {
 
     const result = filtered.map((conv) => {
       const myParticipant = (conv.participants ?? []).find((p: any) => p.userId === userId);
+      const peerId = conv.type === 'PRIVATE' ? (conv.participants ?? []).find((p: any) => p.userId !== userId)?.userId : undefined;
       const isLocked = effectiveLockedForPreviews.has(conv.id);
       return {
         id: conv.id,
@@ -237,6 +250,8 @@ export const conversationService = {
         isLocked: lockedIds.has(conv.id),
         myRole: myParticipant?.role ?? 'MEMBER',
         unreadCount: unreadMap.get(conv.id) ?? 0,
+        blockedByMe: Boolean(peerId && blockedByMe.has(peerId)),
+        isBlocked: Boolean(peerId && blockedEitherWay.has(peerId)),
         participants: (conv.participants ?? []).map((p: any) => ({
           userId: p.userId,
           role: p.role,

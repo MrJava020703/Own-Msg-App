@@ -218,10 +218,30 @@ export const userService = {
 
   async blockUser(blockerId: string, blockedId: string, reason?: string) {
     if (blockerId === blockedId) throw new AppError(400, 'INVALID_ACTION', 'Cannot block yourself.');
-    return prisma.blockedUser.upsert({
-      where: { blockerId_blockedId: { blockerId, blockedId } },
-      create: { blockerId, blockedId, reason: reason?.trim() || null },
-      update: { reason: reason?.trim() || null },
+    return prisma.$transaction(async (tx) => {
+      const block = await tx.blockedUser.upsert({
+        where: { blockerId_blockedId: { blockerId, blockedId } },
+        create: { blockerId, blockedId, reason: reason?.trim() || null },
+        update: { reason: reason?.trim() || null },
+      });
+      const conversations = await tx.conversation.findMany({
+        where: {
+          type: 'PRIVATE',
+          deletedAt: null,
+          AND: [
+            { participants: { some: { userId: blockerId } } },
+            { participants: { some: { userId: blockedId } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (conversations.length) {
+        await tx.conversationParticipant.updateMany({
+          where: { userId: blockerId, conversationId: { in: conversations.map((conversation) => conversation.id) } },
+          data: { clearedAt: null },
+        });
+      }
+      return block;
     });
   },
 

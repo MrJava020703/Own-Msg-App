@@ -613,6 +613,13 @@ export function DashboardPage() {
             }}
             onOpenForward={(id) => setForwardMessageId(id)}
             onStartCall={handleStartCall}
+            onConversationChanged={() => void loadConversations(tab)}
+            onConversationDeleted={() => {
+              setActiveConversationId(null);
+              setMessages([]);
+              setMobileView('list');
+              void loadConversations(tab);
+            }}
           />
 
           {/* Full-screen Profile / Group Info overlay on Mobile, side drawer on Desktop */}

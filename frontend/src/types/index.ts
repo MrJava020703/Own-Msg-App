@@ -169,6 +169,8 @@ export interface Conversation {
   isMuted?: boolean;
   isPinned?: boolean;
   isLocked?: boolean;
+  isBlocked?: boolean;
+  blockedByMe?: boolean;
   myRole?: MemberRole;
   unreadCount?: number;
   participants: { userId: string; role: MemberRole; joinedAt: string; user: User }[];

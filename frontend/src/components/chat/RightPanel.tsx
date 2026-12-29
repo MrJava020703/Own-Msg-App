@@ -173,7 +173,8 @@ export function RightPanel({
     if (!peer) return;
     await api('/blocked', { method: 'POST', body: JSON.stringify({ userId: peer.id }) });
     toast({ title: `Blocked ${peer.displayName}`, tone: 'info' });
-    onLeftOrCleared();
+    onConversationUpdated();
+    onClose();
   };
 
   const handleReport = async () => {

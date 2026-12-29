@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Info,
   Mic,
   Paperclip,
@@ -65,6 +66,8 @@ export function ChatPanel({
   onMessagesBulkRemoved,
   onOpenForward,
   onStartCall,
+  onConversationChanged,
+  onConversationDeleted,
 }: {
   conversation: Conversation | null;
   messages: Message[];
@@ -80,6 +83,8 @@ export function ChatPanel({
   onMessagesBulkRemoved: (ids: string[]) => void;
   onOpenForward: (messageId: string) => void;
   onStartCall: (type: 'VOICE' | 'VIDEO') => void;
+  onConversationChanged: () => void;
+  onConversationDeleted: () => void;
 }) {
   const user = useAppStore((s) => s.user);
   const toast = useAppStore((s) => s.toast);
@@ -112,6 +117,29 @@ export function ChatPanel({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const blocked = conversation?.type === 'PRIVATE' && Boolean(conversation.isBlocked);
+
+  const unblockPeer = async () => {
+    if (!peer) return;
+    try {
+      await api(`/blocked/${peer.id}`, { method: 'DELETE' });
+      toast({ title: `Unblocked ${peer.displayName}`, tone: 'success' });
+      onConversationChanged();
+    } catch (err) {
+      toast({ title: 'Could not unblock person', description: err instanceof Error ? err.message : undefined, tone: 'error' });
+    }
+  };
+
+  const deleteBlockedConversation = async () => {
+    if (!conversation) return;
+    try {
+      await api(`/conversations/${conversation.id}`, { method: 'DELETE' });
+      toast({ title: 'Conversation deleted from your list', tone: 'info' });
+      onConversationDeleted();
+    } catch (err) {
+      toast({ title: 'Could not delete conversation', description: err instanceof Error ? err.message : undefined, tone: 'error' });
+    }
+  };
 
   // Multi-select bulk delete
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -975,7 +1003,22 @@ export function ChatPanel({
 
       {/* Composer */}
       <div className="px-2.5 pb-2.5 pt-2 border-t border-[var(--border)] bg-[var(--bg-panel)]/95 backdrop-blur-md">
-        {recState !== 'idle' ? (
+        {blocked ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--bg-input)] border border-[var(--border)] px-3.5 py-3">
+            <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+              <Ban className="w-4 h-4 text-rose-400" />
+              <span>{conversation?.blockedByMe ? `You blocked ${peer?.displayName ?? 'this person'}.` : 'This person is blocked.'}</span>
+            </div>
+            <div className="flex items-center gap-2 ml-auto">
+              <Button variant="danger" onClick={() => void deleteBlockedConversation()}>
+                <Trash2 className="w-4 h-4" /> Delete chat
+              </Button>
+              {conversation?.blockedByMe && (
+                <Button onClick={() => void unblockPeer()}>Unblock person</Button>
+              )}
+            </div>
+          </div>
+        ) : recState !== 'idle' ? (
           <div className="flex items-center gap-3 rounded-2xl bg-[var(--bg-input)] border border-rose-500/40 px-3.5 py-2.5">
             <span className={`w-2.5 h-2.5 rounded-full bg-rose-500 ${recState === 'recording' ? 'animate-pulse' : ''}`} />
             <span className="text-sm font-medium tabular-nums">{formatDuration(recSeconds)}</span>
