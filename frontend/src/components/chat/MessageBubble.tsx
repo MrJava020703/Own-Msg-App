@@ -208,6 +208,13 @@ export const MessageBubble = React.memo(function MessageBubble({
   const toast = useAppStore((s) => s.toast);
   const playTrack = useAppStore((s) => s.playTrack);
   const mine = m.senderId === me.id;
+  const isStoryReply = Boolean(m.metadata?.storyId);
+  const storyPreview = m.metadata?.storyPreview as { type?: string; content?: string; backgroundColor?: string | null } | undefined;
+  const storyLabel = storyPreview?.content?.trim()
+    || (storyPreview?.type === 'IMAGE' ? 'Photo story' : storyPreview?.type === 'VIDEO' ? 'Video story' : 'Story');
+  const storyReplyText = isStoryReply && m.content.startsWith('Replied to story: ')
+    ? m.content.slice('Replied to story: '.length)
+    : m.content;
 
   // Touch gesture refs (swipe-to-reply + long-press action menu)
   const touchStartRef = useRef<{ x: number; y: number; timer: number | null; moved: boolean }>({
@@ -501,7 +508,7 @@ export const MessageBubble = React.memo(function MessageBubble({
     const isBigEmoji = m.type === 'EMOJI' || (/^[\p{Emoji}\s]{1,8}$/u.test(m.content) && !/[a-zA-Z0-9]/.test(m.content));
     return (
       <p className={isBigEmoji ? 'text-4xl leading-tight py-1' : 'chat-msg-text whitespace-pre-wrap break-words'}>
-        {renderTextWithMentions(m.content, m.metadata?.mentions as MentionData[] | undefined, onMentionClick)}
+        {renderTextWithMentions(storyReplyText, m.metadata?.mentions as MentionData[] | undefined, onMentionClick)}
       </p>
     );
   };
@@ -610,6 +617,13 @@ export const MessageBubble = React.memo(function MessageBubble({
               <p className="text-[10px] italic opacity-70 mb-1 flex items-center gap-1">
                 <Forward className="w-3 h-3" /> Forwarded
               </p>
+            )}
+
+            {isStoryReply && !m.deletedAt && (
+              <div className="mb-1.5 min-w-[160px] max-w-[280px] rounded-lg border-l-2 border-fuchsia-300 bg-black/15 px-2.5 py-1.5">
+                <p className="text-[10px] font-semibold opacity-80">Replied to your story</p>
+                <p className="mt-0.5 truncate text-xs opacity-90">{storyLabel}</p>
+              </div>
             )}
 
             {/* Clickable Reply Preview */}

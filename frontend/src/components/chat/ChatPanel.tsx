@@ -26,7 +26,7 @@ import {
 import { api, resolveMediaUrl, uploadFileWithProgress } from '../../services/api';
 import { socket } from '../../services/socket';
 import { useAppStore } from '../../store/useAppStore';
-import { Avatar, Button, Modal, formatDuration, formatShortTime } from '../common/UI';
+import { Avatar, Button, Modal, formatDuration } from '../common/UI';
 import { ProfilePhoto } from '../common/ProfilePhoto';
 import { MessageBubble } from './MessageBubble';
 import type { Conversation, GifItem, MentionData, Message, StickerItem, User } from '../../types';
@@ -49,6 +49,17 @@ function dateSeparatorLabel(iso: string): string {
 function dateKey(iso: string): string {
   const d = new Date(iso);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function formatLastSeen(iso: string): string {
+  const date = new Date(iso);
+  const now = new Date();
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dayStart = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayDifference = Math.round((dayStart(now) - dayStart(date)) / (24 * 60 * 60 * 1000));
+  if (dayDifference === 0) return time;
+  if (dayDifference === 1) return `Yesterday at ${time}`;
+  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${time}`;
 }
 
 export function ChatPanel({
@@ -181,7 +192,7 @@ export function ChatPanel({
     : peer?.status === 'ONLINE' && !peer?.isOnlineHidden
     ? 'Online'
     : peer?.lastSeen
-    ? `Last seen ${formatShortTime(peer.lastSeen)}`
+    ? `Last seen ${formatLastSeen(peer.lastSeen)}`
     : 'Offline';
 
   const pinnedMessage = messages.find((m) => m.isPinned && !m.deletedAt);

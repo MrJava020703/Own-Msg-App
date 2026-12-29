@@ -138,8 +138,15 @@ export function StoriesBar() {
         body: JSON.stringify({
           conversationId: conv.id,
           type: 'TEXT',
-          content: `Replied to story: ${replyText.trim()}`,
-          metadata: { storyId: currentStory.id },
+          content: replyText.trim(),
+          metadata: {
+            storyId: currentStory.id,
+            storyPreview: {
+              type: currentStory.type,
+              content: currentStory.content || '',
+              backgroundColor: currentStory.backgroundColor || null,
+            },
+          },
         }),
       });
       setReplyText('');

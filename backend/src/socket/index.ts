@@ -43,12 +43,15 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
   const presenceWrites = new Map<string, Promise<void>>();
 
   const updateVisibility = (userId: string, socketId: string, visible: boolean) => {
-    const sockets = visibleSockets.get(userId) ?? new Set<string>();
-    if (visible) sockets.add(socketId);
-    else sockets.delete(socketId);
-    if (sockets.size) visibleSockets.set(userId, sockets);
+    const visibleSet = visibleSockets.get(userId) ?? new Set<string>();
+    if (visible) visibleSet.add(socketId);
+    else visibleSet.delete(socketId);
+    if (visibleSet.size) visibleSockets.set(userId, visibleSet);
     else visibleSockets.delete(userId);
-    const online = sockets.size > 0;
+    // Presence represents an authenticated app connection, not whether its
+    // browser tab currently has focus. This keeps multi-tab/window users online
+    // until their last socket disconnects.
+    const online = (activeSockets.get(userId)?.size ?? 0) > 0;
     if (presenceStates.get(userId) === online) return;
     presenceStates.set(userId, online);
     const write = (presenceWrites.get(userId) ?? Promise.resolve()).catch(() => {}).then(async () => {

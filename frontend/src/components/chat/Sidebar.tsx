@@ -131,6 +131,12 @@ export function Sidebar({
     const last = c.messages?.[0];
     if (!last) return c.type === 'GROUP' ? `${c.group?._count?.members ?? c.participants.length} members` : 'No messages yet';
     if (last.deletedAt) return 'Message deleted';
+    if (last.metadata?.storyId) {
+      const story = last.metadata.storyPreview as { type?: string; content?: string } | undefined;
+      const label = story?.content?.trim() || (story?.type === 'IMAGE' ? 'Photo story' : story?.type === 'VIDEO' ? 'Video story' : 'Story');
+      const reply = last.content.startsWith('Replied to story: ') ? last.content.slice('Replied to story: '.length) : last.content;
+      return `↪ ${label} · ${reply}`;
+    }
     if (last.metadata?.viewOnce) return '① View once media';
     if (last.type === 'IMAGE') return '📷 Photo';
     if (last.type === 'VIDEO') return '🎥 Video';
