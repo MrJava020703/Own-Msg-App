@@ -79,19 +79,35 @@ const baseCookie = () => ({
   ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
 });
 
+// The Render frontend and API use separate onrender.com hosts. Incognito
+// blocks their unpartitioned cross-site cookies, so keep session cookies in
+// a secure jar scoped to the Relay frontend's top-level site. OAuth state
+// remains unpartitioned because its callback is a top-level navigation.
+const sessionCookie = () => {
+  const base = baseCookie();
+  if (!env.isProd) return base;
+  const { domain: _domain, ...hostOnly } = base;
+  return { ...hostOnly, sameSite: 'none' as const, secure: true, partitioned: true };
+};
+
 export function setAuthCookies(
   res: Response,
   accessToken: string,
   refreshToken: string,
   rememberMe = true
 ) {
+  if (env.isProd) {
+    // Remove any pre-migration, unpartitioned cookies with these names.
+    res.clearCookie(ACCESS_COOKIE, baseCookie());
+    res.clearCookie(REFRESH_COOKIE, baseCookie());
+  }
   res.cookie(ACCESS_COOKIE, accessToken, {
-    ...baseCookie(),
+    ...sessionCookie(),
     maxAge: Math.max(0, ((jwt.decode(accessToken) as { exp: number }).exp * 1000) - Date.now()),
   });
 
   res.cookie(REFRESH_COOKIE, refreshToken, {
-    ...baseCookie(),
+    ...sessionCookie(),
     ...(rememberMe
       ? { maxAge: Math.max(0, ((jwt.decode(refreshToken) as { exp: number }).exp * 1000) - Date.now()) }
       : {}),
@@ -99,20 +115,27 @@ export function setAuthCookies(
 }
 
 export function clearAuthCookies(res: Response) {
-  res.clearCookie(ACCESS_COOKIE, baseCookie());
-  res.clearCookie(REFRESH_COOKIE, baseCookie());
-  res.clearCookie(LOCK_COOKIE, baseCookie());
+  res.clearCookie(ACCESS_COOKIE, sessionCookie());
+  res.clearCookie(REFRESH_COOKIE, sessionCookie());
+  res.clearCookie(LOCK_COOKIE, sessionCookie());
+  if (env.isProd) {
+    res.clearCookie(ACCESS_COOKIE, baseCookie());
+    res.clearCookie(REFRESH_COOKIE, baseCookie());
+    res.clearCookie(LOCK_COOKIE, baseCookie());
+  }
 }
 
 export function setLockCookie(res: Response, lockToken: string) {
+  if (env.isProd) res.clearCookie(LOCK_COOKIE, baseCookie());
   res.cookie(LOCK_COOKIE, lockToken, {
-    ...baseCookie(),
+    ...sessionCookie(),
     maxAge: env.LOCK_UNLOCK_TTL_MINUTES * 60 * 1000,
   });
 }
 
 export function clearLockCookie(res: Response) {
-  res.clearCookie(LOCK_COOKIE, baseCookie());
+  res.clearCookie(LOCK_COOKIE, sessionCookie());
+  if (env.isProd) res.clearCookie(LOCK_COOKIE, baseCookie());
 }
 
 export function setOAuthStateCookie(res: Response, state: string) {
