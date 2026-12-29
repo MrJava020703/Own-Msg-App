@@ -26,7 +26,7 @@ import {
 import { api, resolveMediaUrl, uploadFileWithProgress } from '../../services/api';
 import { socket } from '../../services/socket';
 import { useAppStore } from '../../store/useAppStore';
-import { Avatar, Button, Modal, formatDuration } from '../common/UI';
+import { Avatar, Button, Modal, formatDuration, formatShortTime } from '../common/UI';
 import { ProfilePhoto } from '../common/ProfilePhoto';
 import { MessageBubble } from './MessageBubble';
 import type { Conversation, GifItem, MentionData, Message, StickerItem, User } from '../../types';
@@ -181,7 +181,7 @@ export function ChatPanel({
     : peer?.status === 'ONLINE' && !peer?.isOnlineHidden
     ? 'Online'
     : peer?.lastSeen
-    ? `Last seen ${new Date(peer.lastSeen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    ? `Last seen ${formatShortTime(peer.lastSeen)}`
     : 'Offline';
 
   const pinnedMessage = messages.find((m) => m.isPinned && !m.deletedAt);

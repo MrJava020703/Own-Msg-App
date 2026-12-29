@@ -101,7 +101,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
           emitToUser(viewerId, 'presence:updated', {
             userId: targetUserId,
             status: 'OFFLINE',
-            lastSeen: null,
+            lastSeen: showLastSeen === 'EVERYONE' || (showLastSeen === 'CONTACTS' && contacts.has(viewerId)) ? target.lastSeen : null,
           });
           return;
         }
