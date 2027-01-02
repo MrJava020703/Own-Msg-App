@@ -97,6 +97,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
             userId: targetUserId,
             status,
             lastSeen: target.lastSeen,
+            isOnlineHidden: false,
           });
           return;
         }
@@ -105,6 +106,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
             userId: targetUserId,
             status: 'OFFLINE',
             lastSeen: showLastSeen === 'EVERYONE' || (showLastSeen === 'CONTACTS' && contacts.has(viewerId)) ? target.lastSeen : null,
+            isOnlineHidden: true,
           });
           return;
         }
@@ -114,6 +116,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
             userId: targetUserId,
             status: 'OFFLINE',
             lastSeen: null,
+            isOnlineHidden: true,
           });
           return;
         }
@@ -121,6 +124,7 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
           userId: targetUserId,
           status,
           lastSeen: showLastSeen === 'EVERYONE' || (showLastSeen === 'CONTACTS' && contacts.has(viewerId)) ? target.lastSeen : null,
+          isOnlineHidden: false,
         });
       })
     );

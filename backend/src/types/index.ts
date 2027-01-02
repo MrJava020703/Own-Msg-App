@@ -92,7 +92,7 @@ export interface ClientToServerEvents {
 }
 
 export interface ServerToClientEvents {
-  'presence:updated': (p: { userId: string; status: UserStatus; lastSeen: Date | null }) => void;
+  'presence:updated': (p: { userId: string; status: UserStatus; lastSeen: Date | null; isOnlineHidden: boolean }) => void;
   'message:new': (m: FullMessage) => void;
   'message:sent': (m: FullMessage) => void;
   'message:updated': (m: FullMessage) => void;

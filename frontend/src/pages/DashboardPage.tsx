@@ -371,13 +371,13 @@ export function DashboardPage() {
       if (p.conversationId === activeIdRef.current) setTypingLabel(null);
     };
 
-    const onPresence = (p: { userId: string; status: User['status']; lastSeen: string | null }) => {
+    const onPresence = (p: { userId: string; status: User['status']; lastSeen: string | null; isOnlineHidden: boolean }) => {
       setConversations((prev) =>
         prev.map((c) => ({
           ...c,
           participants: c.participants.map((part) =>
             part.userId === p.userId
-              ? { ...part, user: { ...part.user, status: p.status, lastSeen: p.lastSeen } }
+              ? { ...part, user: { ...part.user, status: p.status, lastSeen: p.lastSeen, isOnlineHidden: p.isOnlineHidden } }
               : part
           ),
         }))
