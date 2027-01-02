@@ -215,9 +215,16 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     // Automatically join all active conversation rooms for this user
     void prisma.conversationParticipant.findMany({
       where: { userId },
-      select: { conversationId: true },
+      select: { conversationId: true, conversation: { select: { participants: { select: { userId: true } } } } },
     }).then(async (memberships) => {
       for (const m of memberships) await socket.join(`conversation:${m.conversationId}`);
+      // A viewer joining after a peer came online will not see a transition
+      // event, so send the current presence for their conversation peers.
+      const peerIds = new Set(memberships.flatMap((m) => m.conversation.participants.map((p) => p.userId)));
+      peerIds.delete(userId);
+      for (const peerId of peerIds) {
+        if (activeSockets.has(peerId)) await emitPresenceRespectingPrivacy(peerId, 'ONLINE');
+      }
     }).catch(() => null);
 
     socket.on('presence:heartbeat', () => {

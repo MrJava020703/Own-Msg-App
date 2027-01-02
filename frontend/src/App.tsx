@@ -7,7 +7,6 @@ import { ToastContainer } from './components/common/UI';
 import type { AuthUser } from './types';
 
 // Lazy load routes so the initial chunk stays tiny and fast
-const LandingPage = React.lazy(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
 const DashboardPage = React.lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const LoginPage = React.lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = React.lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.RegisterPage })));
@@ -87,7 +86,7 @@ export function App() {
     <>
       <Suspense fallback={<PageLoader />}>
         <Routes>
-          <Route path="/" element={<LandingPage />} />
+          <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="/login" element={<GuestOnlyRoute><LoginPage /></GuestOnlyRoute>} />
           <Route path="/register" element={<GuestOnlyRoute><RegisterPage /></GuestOnlyRoute>} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
