@@ -269,6 +269,11 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
           select: { userId: true, isMuted: true },
         });
 
+        // A successful message proves the sender is connected now. Refresh the
+        // sender's presence for active viewers so an older cached lastSeen
+        // value cannot remain in the chat header.
+        await emitPresenceRespectingPrivacy(userId, 'ONLINE');
+
         // Parse structured mentions from message metadata
         const meta = (message.metadata ?? {}) as { mentions?: { userId?: string; isEveryone?: boolean }[] };
         const mentionIds = new Set<string>();
