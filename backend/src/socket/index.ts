@@ -237,6 +237,12 @@ export function socketHandlers(io: Server<ClientToServerEvents, ServerToClientEv
     socket.on('presence:visibility', (p) => {
       if (typeof p?.visible === 'boolean') updateVisibility(userId, socket.id, p.visible);
     });
+    socket.on('presence:refresh', async () => {
+      // Re-evaluate mutual visibility immediately after a privacy preference changes.
+      await Promise.all(
+        Array.from(activeSockets.keys()).map((targetId) => emitPresenceRespectingPrivacy(targetId, 'ONLINE'))
+      );
+    });
 
     socket.on('conversation:join', async (payload, ack) => {
       try {

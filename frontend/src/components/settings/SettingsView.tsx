@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, API_BASE, uploadFileWithProgress } from '../../services/api';
 import { enablePushNotifications } from '../../services/notifications';
+import { socket } from '../../services/socket';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar, Button, Input } from '../common/UI';
 import { ProfilePhoto } from '../common/ProfilePhoto';
@@ -102,6 +103,9 @@ export function SettingsView({
     });
     setSettings(updated);
     setUser({ ...user, settings: updated });
+    if (typeof patch.showOnlineStatus === 'boolean' && socket.connected) {
+      socket.emit('presence:refresh');
+    }
     if (patch.theme) setTheme(patch.theme as ThemePreference);
     if (patch.fontSize) {
       document.documentElement.dataset.fontSize = patch.fontSize;

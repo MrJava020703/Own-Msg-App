@@ -58,7 +58,8 @@ export function sanitizePresenceForViewer(
   },
   viewerId: string,
   viewerIsInTargetContacts: boolean,
-  isBlocked: boolean
+  isBlocked: boolean,
+  viewerAllowsOnline = true
 ): PublicUser {
   if (target.id === viewerId) {
     return {
@@ -85,7 +86,7 @@ export function sanitizePresenceForViewer(
     };
   }
 
-  const showOnline = target.settings?.showOnlineStatus ?? true;
+  const showOnline = (target.settings?.showOnlineStatus ?? true) && viewerAllowsOnline;
   const lastSeenPrivacy = target.settings?.showLastSeen ?? 'EVERYONE';
 
   const canSeeLastSeen =
@@ -112,7 +113,8 @@ export function sanitizePresenceForViewer(
 export async function canViewerSeeOnlineStatus(targetId: string, viewerId: string): Promise<boolean> {
   if (targetId === viewerId) return true;
   const cachedShowOnline = cache.get<boolean>(CacheKeys.userSettings(targetId));
-  const [block, showOnline] = await Promise.all([
+  const cachedViewerShowOnline = cache.get<boolean>(CacheKeys.userSettings(viewerId));
+  const [block, targetAllowsOnline, viewerAllowsOnline] = await Promise.all([
     isBlockedBetween(targetId, viewerId),
     cachedShowOnline !== undefined
       ? Promise.resolve(cachedShowOnline)
@@ -123,9 +125,18 @@ export async function canViewerSeeOnlineStatus(targetId: string, viewerId: strin
             cache.set(CacheKeys.userSettings(targetId), val, 30_000);
             return val;
           }),
+    cachedViewerShowOnline !== undefined
+      ? Promise.resolve(cachedViewerShowOnline)
+      : prisma.userSettings
+          .findUnique({ where: { userId: viewerId }, select: { showOnlineStatus: true } })
+          .then((s) => {
+            const val = s?.showOnlineStatus ?? true;
+            cache.set(CacheKeys.userSettings(viewerId), val, 30_000);
+            return val;
+          }),
   ]);
   if (block.any) return false;
-  return showOnline;
+  return targetAllowsOnline && viewerAllowsOnline;
 }
 
 export async function sanitizeUsersForViewer(
@@ -134,7 +145,7 @@ export async function sanitizeUsersForViewer(
 ): Promise<PublicUser[]> {
   if (!targets.length) return [];
   const targetIds = targets.map((t) => t.id).filter((id) => id !== viewerId);
-  const [blocks, reverseContacts] = await Promise.all([
+  const [blocks, reverseContacts, viewerSettings] = await Promise.all([
     prisma.blockedUser.findMany({
       where: {
         OR: [
@@ -148,11 +159,18 @@ export async function sanitizeUsersForViewer(
       where: { userId: { in: targetIds }, contactUserId: viewerId },
       select: { userId: true },
     }),
+    prisma.userSettings.findUnique({ where: { userId: viewerId }, select: { showOnlineStatus: true } }),
   ]);
   const blockedSet = new Set(blocks.map((b) => (b.blockerId === viewerId ? b.blockedId : b.blockerId)));
   const inContactsSet = new Set(reverseContacts.map((c) => c.userId));
 
   return targets.map((t) =>
-    sanitizePresenceForViewer(t, viewerId, inContactsSet.has(t.id), blockedSet.has(t.id))
+    sanitizePresenceForViewer(
+      t,
+      viewerId,
+      inContactsSet.has(t.id),
+      blockedSet.has(t.id),
+      viewerSettings?.showOnlineStatus ?? true
+    )
   );
 }

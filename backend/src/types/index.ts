@@ -80,6 +80,7 @@ export interface ClientToServerEvents {
   'typing:stop': (p: { conversationId: string }) => void;
   'presence:heartbeat': () => void;
   'presence:visibility': (p: { visible: boolean }) => void;
+  'presence:refresh': () => void;
   'call:initiate': (p: { receiverId?: string; groupId?: string; conversationId?: string; type: 'VOICE' | 'VIDEO' }, a: Ack<Call>) => void;
   'call:accept': (p: { callId: string }, a: Ack<Call>) => void;
   'call:reject': (p: { callId: string }, a: Ack<Call>) => void;

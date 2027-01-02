@@ -191,6 +191,8 @@ export function ChatPanel({
     ? `${conversation.group?._count?.members ?? conversation.participants.length} members`
     : peer?.status === 'ONLINE' && !peer?.isOnlineHidden
     ? 'Online'
+    : peer?.isOnlineHidden
+    ? ''
     : peer?.lastSeen
     ? `Last seen ${formatLastSeen(peer.lastSeen)}`
     : 'Offline';
