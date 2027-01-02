@@ -50,10 +50,10 @@ describe('Privacy Filtering', () => {
     expect(res.isOnlineHidden).toBe(true);
   });
 
-  it('reveals lastSeen to contacts while still hiding online status', () => {
+  it('hides lastSeen even from contacts when online status is hidden', () => {
     const res = sanitizePresenceForViewer(target, 'user-a', true, false);
     expect(res.status).toBe('OFFLINE');
-    expect(res.lastSeen).toEqual(target.lastSeen);
+    expect(res.lastSeen).toBeNull();
   });
 
   it('always shows own presence to self', () => {

@@ -89,8 +89,9 @@ export function sanitizePresenceForViewer(
   const lastSeenPrivacy = target.settings?.showLastSeen ?? 'EVERYONE';
 
   const canSeeLastSeen =
-    lastSeenPrivacy === 'EVERYONE' ||
-    (lastSeenPrivacy === 'CONTACTS' && viewerIsInTargetContacts);
+    showOnline &&
+    (lastSeenPrivacy === 'EVERYONE' ||
+      (lastSeenPrivacy === 'CONTACTS' && viewerIsInTargetContacts));
 
   return {
     id: target.id,
